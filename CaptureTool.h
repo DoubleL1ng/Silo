@@ -23,9 +23,6 @@ private:
     friend class SelectionOverlay;
     void finishSelection();
     void confirmAndEmit(const QPixmap &pixmap);
-    bool savePixmapToConfiguredPath(const QPixmap &pixmap,
-                                    QString *savedPath,
-                                    QString *errorText) const;
 
     QPoint selectionStart;
     QPoint selectionEnd;

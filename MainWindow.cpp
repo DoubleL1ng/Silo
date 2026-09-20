@@ -1,5 +1,9 @@
 #include "MainWindow.h"
 #include "AppSettings.h"
+#include "FileSaver.h"
+#include "HistoryItemDelegate.h"
+#include "HistoryStore.h"
+#include "ThemeManager.h"
 #include "TrayIcon.h"
 #include "CaptureTool.h"
 #include <QApplication>
@@ -9,6 +13,7 @@
 #include <QCryptographicHash>
 #include <QMimeData>
 #include <QDateTime>
+#include <QDebug>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -16,7 +21,6 @@
 #include <QEasingCurve>
 #include <QByteArrayView>
 #include <QFile>
-#include <QFileInfo>
 #include <QFontMetrics>
 #include <QGraphicsDropShadowEffect>
 #include <QHBoxLayout>
@@ -24,7 +28,6 @@
 #include <QMenu>
 #include <QPainter>
 #include <QPainterPath>
-#include <QTextLayout>
 #include <QSignalBlocker>
 #include <QSettings>
 #include <QSvgRenderer>
@@ -69,11 +72,7 @@ QRect resolveAvailableGeometry(const QWidget *widget)
 
 QString normalizeThemeModeValue(QString mode)
 {
-    mode = mode.trimmed().toLower();
-    if (mode != QStringLiteral("light")) {
-        return QStringLiteral("dark");
-    }
-    return mode;
+    return ThemeManager::normalizedMode(mode);
 }
 
 QIcon loadThemeAwareSvgIcon(const QString &resourcePath, const QColor &color)
@@ -107,186 +106,11 @@ QIcon loadThemeAwareSvgIcon(const QString &resourcePath, const QColor &color)
     return icon;
 }
 
-QString controlsStyleSheet(const AppSettings::ThemePalette &palette)
-{
-    return QStringLiteral(
-        "QPushButton { background-color: %1; color: %2; border: 1px solid %3; padding: 10px 12px; border-radius: 6px; text-align: center; font-family: 'Microsoft YaHei'; font-size: 14px; font-weight: 500; }"
-        "QPushButton#captureActionButton { padding: 12px 12px; font-size: 17px; font-weight: 600; text-align: center; }"
-        "QPushButton:hover { background-color: %4; color: #FFFFFF; }"
-        "QPushButton:pressed { background-color: %5; color: #FFFFFF; }"
-        "QToolButton#topActionButton { background-color: %1; color: %2; border: 1px solid %3; border-radius: 12px; min-width: 24px; min-height: 24px; max-width: 24px; max-height: 24px; font-family: 'Microsoft YaHei'; font-size: 13px; font-weight: 600; }"
-        "QToolButton#topActionButton:hover { background-color: %4; color: #FFFFFF; }"
-        "QToolButton#topActionButton:checked { background-color: %4; color: #FFFFFF; }"
-        "QToolButton#topActionButton:pressed { background-color: %5; color: #FFFFFF; }"
-        "QToolButton#topActionButton:disabled { background-color: %6; color: %7; }"
-        "QWidget#historyDivider { background-color: %3; border: none; border-radius: 2px; }"
-        "QListWidget { background-color: transparent; border: none; outline: none; }"
-        "QListWidget::item { background-color: %6; margin-bottom: 8px; border-radius: 6px; }"
-        "QListWidget::item:selected { background-color: %1; border: 1px solid %4; }"
-        "QLabel#historyTitleLabel { color: %2; font-family: 'YouYuan', 'Microsoft YaHei UI', 'Microsoft YaHei'; font-weight: 700; font-size: 20px; qproperty-alignment: AlignHCenter|AlignVCenter; }"
-           "QLabel#historyTimeLabel { background-color: %8; color: %2; border: 1px solid %4; border-radius: 7px; padding: 3px 8px; font-family: 'Microsoft YaHei'; font-weight: 700; font-size: 11px; }"
-           "QLabel#historyTextLabel { font-family: '\u5B8B\u4F53', 'Times New Roman'; font-size: 12px; }")
-        .arg(palette.buttonBackground,
-             palette.text,
-             palette.border,
-             palette.buttonHover,
-             palette.buttonPressed,
-             palette.secondaryBackground,
-               palette.secondaryText,
-               palette.background);
-}
-
-QString expandedPanelStyleSheet(const AppSettings::ThemePalette &palette)
-{
-    return QStringLiteral(
-               "#centralWidget { background-color: %1; border: 1.5px solid %2; border-radius: 10px; }")
-               .arg(palette.secondaryBackground, palette.border) +
-           controlsStyleSheet(palette);
-}
-
-QString dockStripStyleSheet(const AppSettings::ThemePalette &palette,
-                            const QString &stripColor,
-                            int stripBorderRadius)
-{
-    return QStringLiteral(
-               "#centralWidget { background-color: %1; border: 1px solid %2; border-radius: %3px; }")
-               .arg(stripColor)
-               .arg(palette.border)
-               .arg(stripBorderRadius) +
-           controlsStyleSheet(palette);
-}
-
-bool savePixmapToConfiguredPath(const QPixmap &pixmap, QString *savedPath, QString *errorText)
-{
-    if (pixmap.isNull()) {
-        if (errorText) {
-            *errorText = QStringLiteral("\u622a\u56fe\u6570\u636e\u4e3a\u7a7a\u3002");
-        }
-        return false;
-    }
-
-    QSettings settings = AppSettings::createSettings();
-    const QString dirPath = AppSettings::normalizeSavePath(
-        settings.value(AppSettings::kSavePath, AppSettings::defaultSavePath()).toString());
-
-    QDir dir(dirPath);
-    if (!dir.exists() && !dir.mkpath(QStringLiteral("."))) {
-        if (errorText) {
-            *errorText = QStringLiteral("\u4fdd\u5b58\u76ee\u5f55\u4e0d\u5b58\u5728\u4e14\u65e0\u6cd5\u521b\u5efa\uff1a\n%1")
-                             .arg(QDir::toNativeSeparators(dirPath));
-        }
-        return false;
-    }
-
-    const QString format = AppSettings::normalizeSaveFormat(
-        settings.value(AppSettings::kSaveFormat, AppSettings::kDefaultSaveFormat).toString());
-    const QString extension =
-        (format == QStringLiteral("JPG")) ? QStringLiteral("jpg") : QStringLiteral("png");
-
-    const QString timestamp =
-        QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz"));
-    const QString baseName = QStringLiteral("Silo_%1").arg(timestamp);
-
-    QString filePath = dir.filePath(QStringLiteral("%1.%2").arg(baseName, extension));
-    int suffix = 1;
-    while (QFileInfo::exists(filePath)) {
-        filePath =
-            dir.filePath(QStringLiteral("%1_%2.%3").arg(baseName).arg(suffix++).arg(extension));
-    }
-
-    const QByteArray formatBytes = format.toLatin1();
-    if (!pixmap.save(filePath, formatBytes.constData())) {
-        if (errorText) {
-            *errorText = QStringLiteral("\u5199\u5165\u6587\u4ef6\u5931\u8d25\uff1a\n%1")
-                             .arg(QDir::toNativeSeparators(filePath));
-        }
-        return false;
-    }
-
-    if (savedPath) {
-        *savedPath = filePath;
-    }
-    if (errorText) {
-        errorText->clear();
-    }
-    return true;
-}
-
 QString normalizeTextForClipboardSignature(QString text)
 {
     text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
     text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
     return text.trimmed();
-}
-
-QString buildMultilineTextPreview(QString text,
-                                  const QFontMetrics &fontMetrics,
-                                  const QFont &font,
-                                  int maxWidth,
-                                  int maxLines)
-{
-    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-    text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
-
-    if (text.isEmpty() || maxWidth <= 0 || maxLines <= 0) {
-        return QString();
-    }
-
-    QStringList wrappedLines;
-    bool truncated = false;
-    const QStringList paragraphs = text.split(QLatin1Char('\n'));
-
-    for (int i = 0; i < paragraphs.size(); ++i) {
-        const QString paragraph = paragraphs.at(i);
-        if (paragraph.isEmpty()) {
-            if (wrappedLines.size() < maxLines) {
-                wrappedLines.append(QString());
-                continue;
-            }
-            truncated = true;
-            break;
-        }
-
-        QTextLayout textLayout(paragraph, font);
-        textLayout.beginLayout();
-        while (true) {
-            QTextLine line = textLayout.createLine();
-            if (!line.isValid()) {
-                break;
-            }
-
-            line.setLineWidth(maxWidth);
-            const QString segment = paragraph.mid(line.textStart(), line.textLength());
-            if (wrappedLines.size() < maxLines) {
-                wrappedLines.append(segment);
-            } else {
-                truncated = true;
-                break;
-            }
-        }
-        textLayout.endLayout();
-
-        if (truncated) {
-            break;
-        }
-
-        if (i < paragraphs.size() - 1 && wrappedLines.size() >= maxLines) {
-            truncated = true;
-            break;
-        }
-    }
-
-    if (wrappedLines.isEmpty()) {
-        return QString();
-    }
-
-    if (truncated) {
-        wrappedLines.last() = fontMetrics.elidedText(wrappedLines.last() + QStringLiteral(" ..."),
-                                                     Qt::ElideRight,
-                                                     maxWidth);
-    }
-
-    return wrappedLines.join(QLatin1Char('\n'));
 }
 
 QString clipboardSignatureForPixmap(const QPixmap &pixmap)
@@ -423,11 +247,13 @@ MainWindow::MainWindow(QWidget *parent)
             return;
         }
         if (!geometry().contains(QCursor::pos()) && leaveDockTimer) {
-            leaveDockTimer->start(AppSettings::kSidebarAutoDockDelayMs);
+            leaveDockTimer->start(autoDockDelayMs());
         }
     });
 
     connect(QApplication::clipboard(), &QClipboard::dataChanged, this, &MainWindow::onClipboardChanged);
+
+    loadHistory();
 }
 
 MainWindow::~MainWindow() {}
@@ -457,11 +283,16 @@ void MainWindow::setupUI()
     centralWidget->setGraphicsEffect(shadow);
 
     mainLayout = new QVBoxLayout(centralWidget);
-    mainLayout->setContentsMargins(15, 20, 15, 20);
+    mainLayout->setContentsMargins(14, 12, 14, 14);
+    mainLayout->setSpacing(8);
 
     QHBoxLayout *topBarLayout = new QHBoxLayout();
     topBarLayout->setContentsMargins(0, 0, 0, 0);
-    topBarLayout->setSpacing(8);
+    topBarLayout->setSpacing(4);
+
+    QLabel *titleLabel = new QLabel(QStringLiteral("\u4fa7\u5f71"), centralWidget);
+    titleLabel->setObjectName("appTitle");
+    topBarLayout->addWidget(titleLabel);
     topBarLayout->addStretch();
 
     githubButton = new QToolButton(this);
@@ -508,14 +339,16 @@ void MainWindow::setupUI()
     topBarLayout->addWidget(settingsButton);
     topBarLayout->addWidget(exitButton);
     mainLayout->addLayout(topBarLayout);
-    mainLayout->addSpacing(8);
 
-    // �����ͼ��ť
-    QPushButton *btnRegion = new QPushButton(QStringLiteral("\u533a\u57df\u622a\u56fe"), this);
+    // 截图按钮行：区域截图为主操作（强调色），全屏截图次之。
+    auto *captureRow = new QHBoxLayout();
+    captureRow->setContentsMargins(0, 0, 0, 0);
+    captureRow->setSpacing(8);
+
+    QPushButton *btnRegion = new QPushButton(QStringLiteral("\u533a\u57df\u622a\u56fe"), centralWidget);
     btnRegion->setObjectName("captureActionButton");
-    QFont captureButtonFont(QStringLiteral("Microsoft YaHei"), 17, QFont::DemiBold);
-    captureButtonFont.setLetterSpacing(QFont::AbsoluteSpacing, 0.8);
-    btnRegion->setFont(captureButtonFont);
+    btnRegion->setProperty("accent", true);
+    btnRegion->setCursor(Qt::PointingHandCursor);
     connect(btnRegion, &QPushButton::clicked, this, [this]() {
         const QSettings settings = AppSettings::createSettings();
         const bool hideSidebar =
@@ -534,12 +367,11 @@ void MainWindow::setupUI()
 
         captureTool->captureRegion();
     });
-    mainLayout->addWidget(btnRegion);
+    captureRow->addWidget(btnRegion, 1);
 
-    // ȫ����ͼ��ť (�ض����ز����)
-    QPushButton *btnFull = new QPushButton(QStringLiteral("\u5168\u5c4f\u622a\u56fe"), this);
+    QPushButton *btnFull = new QPushButton(QStringLiteral("\u5168\u5c4f\u622a\u56fe"), centralWidget);
     btnFull->setObjectName("captureActionButton");
-    btnFull->setFont(captureButtonFont);
+    btnFull->setCursor(Qt::PointingHandCursor);
     connect(btnFull, &QPushButton::clicked, this, [this]() {
         if (!isDocked) {
             dockSidebar(false);
@@ -548,18 +380,29 @@ void MainWindow::setupUI()
             captureTool->captureFullScreen();
         });
     });
-    mainLayout->addWidget(btnFull);
+    captureRow->addWidget(btnFull, 1);
+    mainLayout->addLayout(captureRow);
 
-    mainLayout->addSpacing(10);
-    QWidget *historyDivider = new QWidget(this);
+    QWidget *historyDivider = new QWidget(centralWidget);
     historyDivider->setObjectName("historyDivider");
-    historyDivider->setFixedSize(182, 3);
+    historyDivider->setFixedSize(40, 4);
+    mainLayout->addSpacing(2);
     mainLayout->addWidget(historyDivider, 0, Qt::AlignHCenter);
-    mainLayout->addSpacing(4);
+    mainLayout->addSpacing(2);
 
-    historyList = new QListWidget(this);
+    historyList = new QListWidget(centralWidget);
     historyList->setContextMenuPolicy(Qt::CustomContextMenu); 
-    mainLayout->addWidget(historyList);
+    historyList->setMouseTracking(true);
+    historyList->setSelectionMode(QAbstractItemView::SingleSelection);
+    // 视口边距由主题样式里的 QListWidget padding 提供，避免卡片描边被列表边缘裁切。
+    historyDelegate = new HistoryItemDelegate(historyList);
+    historyList->setItemDelegate(historyDelegate);
+    historyList->installEventFilter(this);
+    connect(historyDelegate, &HistoryItemDelegate::favoriteRequested, this,
+            [this](const QModelIndex &index) {
+                toggleFavorite(historyList->item(index.row()));
+            });
+    mainLayout->addWidget(historyList, 1);
 
     connect(historyList, &QListWidget::itemClicked, this, &MainWindow::onItemClicked);
     connect(historyList, &QListWidget::customContextMenuRequested, this, &MainWindow::onCustomContextMenu);
@@ -576,7 +419,184 @@ void MainWindow::setupUI()
     applyTheme();
 }
 
-void MainWindow::onItemClicked(QListWidgetItem *item) { historyList->clearSelection(); }
+int MainWindow::itemTypeOf(const QVariant &data) const
+{
+    if (data.typeId() == QMetaType::QPixmap) {
+        return HistoryItemDelegate::TypeImage;
+    }
+    if (data.typeId() == QMetaType::QStringList) {
+        return HistoryItemDelegate::TypeFiles;
+    }
+    return HistoryItemDelegate::TypeText;
+}
+
+void MainWindow::copyHistoryDataToClipboard(const QVariant &data, int itemType)
+{
+    ignoreClipboardChange = true;
+    QClipboard *clipboard = QApplication::clipboard();
+    switch (itemType) {
+    case HistoryItemDelegate::TypeImage:
+        clipboard->setPixmap(data.value<QPixmap>());
+        break;
+    case HistoryItemDelegate::TypeFiles: {
+        const QStringList paths = data.toStringList();
+        QList<QUrl> urls;
+        urls.reserve(paths.size());
+        for (const QString &path : paths) {
+            urls.append(QUrl::fromLocalFile(path));
+        }
+        auto *mimeData = new QMimeData();
+        mimeData->setUrls(urls);
+        mimeData->setText(paths.join(QLatin1Char('\n')));
+        clipboard->setMimeData(mimeData);
+        break;
+    }
+    case HistoryItemDelegate::TypeHtml: {
+        auto *mimeData = new QMimeData();
+        const QString html = data.toString();
+        mimeData->setData(QStringLiteral("text/html"), html.toUtf8());
+        mimeData->setText(HistoryItemDelegate::searchableText(html, HistoryItemDelegate::TypeHtml));
+        clipboard->setMimeData(mimeData);
+        break;
+    }
+    default:
+        clipboard->setText(data.toString());
+        break;
+    }
+    QTimer::singleShot(100, this, [this]() { ignoreClipboardChange = false; });
+}
+
+void MainWindow::setClipboardActiveItem(QListWidgetItem *item)
+{
+    if (!historyList) {
+        return;
+    }
+
+    for (int i = 0; i < historyList->count(); ++i) {
+        QListWidgetItem *candidate = historyList->item(i);
+        const bool shouldActive = candidate == item;
+        if (candidate->data(HistoryItemDelegate::ClipboardRole).toBool() != shouldActive) {
+            candidate->setData(HistoryItemDelegate::ClipboardRole, shouldActive);
+        }
+    }
+}
+
+void MainWindow::restoreHistoryItem(QListWidgetItem *item)
+{
+    if (!item || !historyList) {
+        return;
+    }
+
+    const QVariant data = item->data(HistoryItemDelegate::DataRole);
+    const int itemType = item->data(HistoryItemDelegate::TypeRole).toInt();
+    copyHistoryDataToClipboard(data, itemType);
+    setClipboardActiveItem(item);
+
+    // 收藏按收藏先后排序，点击收藏条目不再挪动位置；普通条目移到收藏区之后。
+    const bool favorite = item->data(HistoryItemDelegate::FavoriteRole).toBool();
+    const int row = historyList->row(item);
+    const int targetRow = favorite ? row : favoriteCount();
+    if (row >= 0 && row != targetRow) {
+        QListWidgetItem *moved = historyList->takeItem(row);
+        historyList->insertItem(targetRow, moved);
+        persistHistory();
+        relayoutHistoryItems();
+    }
+    historyList->clearSelection();
+}
+
+void MainWindow::onItemClicked(QListWidgetItem *item)
+{
+    restoreHistoryItem(item);
+}
+
+void MainWindow::toggleFavorite(QListWidgetItem *item)
+{
+    if (!item || !historyList) {
+        return;
+    }
+
+    const bool nowFavorite = !item->data(HistoryItemDelegate::FavoriteRole).toBool();
+    item->setData(HistoryItemDelegate::FavoriteRole, nowFavorite);
+
+    // 维持"收藏在前、普通在后"的分区顺序；新收藏插到收藏区末尾，不打乱已有收藏。
+    const int row = historyList->row(item);
+    if (row >= 0) {
+        QListWidgetItem *moved = historyList->takeItem(row);
+        historyList->insertItem(favoriteCount(), moved);
+    }
+
+    persistHistory();
+    relayoutHistoryItems();
+}
+
+int MainWindow::favoriteCount() const
+{
+    if (!historyList) {
+        return 0;
+    }
+
+    int count = 0;
+    for (int i = 0; i < historyList->count(); ++i) {
+        if (historyList->item(i)->data(HistoryItemDelegate::FavoriteRole).toBool()) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+void MainWindow::persistHistory()
+{
+    if (historyLoading || !historyList) {
+        return;
+    }
+
+    QList<HistoryStore::Entry> entries;
+    entries.reserve(historyList->count());
+    for (int i = 0; i < historyList->count(); ++i) {
+        const QListWidgetItem *item = historyList->item(i);
+        HistoryStore::Entry entry;
+        entry.type = item->data(HistoryItemDelegate::TypeRole).toInt();
+        entry.data = item->data(HistoryItemDelegate::DataRole);
+        entry.timestamp = item->data(HistoryItemDelegate::TimestampRole).toLongLong();
+        entry.favorite = item->data(HistoryItemDelegate::FavoriteRole).toBool();
+        entries.append(entry);
+    }
+
+    HistoryStore::save(entries);
+}
+
+void MainWindow::loadHistory()
+{
+    const QList<HistoryStore::Entry> entries = HistoryStore::load();
+    if (entries.isEmpty()) {
+        return;
+    }
+
+    historyLoading = true;
+    for (const HistoryStore::Entry &entry : entries) {
+        QListWidgetItem *item = new QListWidgetItem();
+        item->setData(HistoryItemDelegate::DataRole, entry.data);
+        item->setData(HistoryItemDelegate::TimestampRole, entry.timestamp);
+        item->setData(HistoryItemDelegate::FavoriteRole, entry.favorite);
+        item->setData(HistoryItemDelegate::TypeRole, entry.type);
+        historyList->insertItem(historyList->count(), item);
+    }
+    historyLoading = false;
+
+    enforceHistoryLimit();
+    relayoutHistoryItems();
+}
+
+void MainWindow::removeHistoryRow(int row)
+{
+    if (row < 0 || !historyList) {
+        return;
+    }
+
+    delete historyList->takeItem(row);
+    persistHistory();
+}
 
 void MainWindow::onCustomContextMenu(const QPoint &pos)
 {
@@ -585,15 +605,16 @@ void MainWindow::onCustomContextMenu(const QPoint &pos)
 
     historyList->setCurrentItem(item); 
 
-    const QVariant data = item->data(Qt::UserRole);
-    const bool isImageItem =
-        data.typeId() == QMetaType::QPixmap || data.typeId() == QMetaType::Type::QPixmap ||
-        data.canConvert<QPixmap>();
+    const QVariant data = item->data(HistoryItemDelegate::DataRole);
+    const int itemType = item->data(HistoryItemDelegate::TypeRole).toInt();
+    const bool isFavorite = item->data(HistoryItemDelegate::FavoriteRole).toBool();
 
     QMenu menu(this);
     QAction *copyAction = menu.addAction(QStringLiteral("\u590d\u5236")); 
+    QAction *favoriteAction = menu.addAction(isFavorite ? QStringLiteral("\u53d6\u6d88\u6536\u85cf")
+                                                        : QStringLiteral("\u6536\u85cf\u7f6e\u9876"));
     QAction *saveAction = nullptr;
-    if (isImageItem) {
+    if (itemType == HistoryItemDelegate::TypeImage) {
         saveAction = menu.addAction(QStringLiteral("\u4fdd\u5b58"));
     }
     menu.addSeparator(); 
@@ -601,27 +622,14 @@ void MainWindow::onCustomContextMenu(const QPoint &pos)
     
     QAction *selected = menu.exec(historyList->mapToGlobal(pos));
     if (selected == copyAction) {
-        ignoreClipboardChange = true;
-        if (data.canConvert<QPixmap>()) {
-            QApplication::clipboard()->setPixmap(data.value<QPixmap>());
-        } else {
-            QApplication::clipboard()->setText(data.toString());
-        }
-        
-        // ���ؼ��޸���: ��ֱ�� takeItem Ȼ�� insert����Ϊ��������Զ��� Widget��
-        // ��ȷ��������ȡ���� -> ����ɾ������ -> ʹ��������������һ����������ˡ�
-        int row = historyList->row(item);
-        if (row != 0) {
-            delete historyList->takeItem(row);
-            addClipboardItem(data);
-        }
-        historyList->clearSelection(); 
-        QTimer::singleShot(100, this, [this](){ ignoreClipboardChange = false; });
+        restoreHistoryItem(item);
+    } else if (selected == favoriteAction) {
+        toggleFavorite(item);
     } else if (saveAction && selected == saveAction) {
         const QPixmap pixmap = data.value<QPixmap>();
         QString savedPath;
         QString errorText;
-        if (savePixmapToConfiguredPath(pixmap, &savedPath, &errorText)) {
+        if (FileSaver::savePixmapToConfiguredPath(pixmap, &savedPath, &errorText)) {
             QMessageBox::information(this,
                                      QStringLiteral("\u4fdd\u5b58\u6210\u529f"),
                                      QStringLiteral("\u5df2\u4fdd\u5b58\u5230\uff1a\n%1")
@@ -634,7 +642,7 @@ void MainWindow::onCustomContextMenu(const QPoint &pos)
                                      : errorText);
         }
     } else if (selected == delAction) {
-        delete historyList->takeItem(historyList->row(item));
+        removeHistoryRow(historyList->row(item));
     }
 }
 
@@ -647,6 +655,7 @@ void MainWindow::onClipboardChanged()
 
     QVariant data;
     QString signature;
+    int itemType = HistoryItemDelegate::TypeText;
 
     if (mimeData->hasImage()) {
         QPixmap pix = qvariant_cast<QPixmap>(mimeData->imageData());
@@ -661,18 +670,43 @@ void MainWindow::onClipboardChanged()
             return;
         }
 
+        itemType = HistoryItemDelegate::TypeImage;
         data = pix;
         signature = clipboardSignatureForPixmap(pix);
-    } else if (mimeData->hasText()) {
-        const QString text = normalizeTextForClipboardSignature(mimeData->text());
-        if (text.isEmpty()) {
-            return;
+    } else {
+        const QList<QUrl> urls = mimeData->urls();
+        QStringList localFiles;
+        for (const QUrl &url : urls) {
+            if (url.isLocalFile()) {
+                localFiles.append(url.toLocalFile());
+            }
         }
 
-        data = text;
-        signature = QStringLiteral("txt:%1").arg(text);
-    } else {
-        return;
+        if (!urls.isEmpty() && localFiles.size() == urls.size()) {
+            itemType = HistoryItemDelegate::TypeFiles;
+            data = localFiles;
+            signature = QStringLiteral("files:%1").arg(localFiles.join(QLatin1Char('|')));
+        } else if (mimeData->hasText()) {
+            const QString text = normalizeTextForClipboardSignature(mimeData->text());
+            if (text.isEmpty()) {
+                return;
+            }
+
+            itemType = HistoryItemDelegate::TypeText;
+            data = text;
+            signature = QStringLiteral("txt:%1").arg(text);
+        } else if (mimeData->hasHtml()) {
+            const QString html = mimeData->html().trimmed();
+            if (html.isEmpty()) {
+                return;
+            }
+
+            itemType = HistoryItemDelegate::TypeHtml;
+            data = html;
+            signature = QStringLiteral("html:%1").arg(html);
+        } else {
+            return;
+        }
     }
 
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
@@ -682,99 +716,37 @@ void MainWindow::onClipboardChanged()
         return;
     }
 
-    addClipboardItem(data);
+    addClipboardItem(data, itemType);
     if (!signature.isEmpty()) {
         lastClipboardSignature = signature;
         lastClipboardChangeAtMs = nowMs;
     }
 }
 
-void MainWindow::addClipboardItem(const QVariant &data)
+void MainWindow::addClipboardItem(const QVariant &data, int itemType)
 {
-    const int viewportWidth =
-        (historyList && historyList->viewport()) ? historyList->viewport()->width() : 0;
-    const int listWidth = historyList ? historyList->width() : normalWidth;
-    const int resolvedListWidth = qMax(160, qMax(viewportWidth, listWidth));
-    const int itemWidth = qMax(160, resolvedListWidth - 12);
-    const int contentWidth = qMax(120, itemWidth - 16);
+    if (!historyList) {
+        return;
+    }
+
+    if (itemType < 0) {
+        itemType = itemTypeOf(data);
+    }
 
     QListWidgetItem *item = new QListWidgetItem();
-    item->setData(Qt::UserRole, data); 
-    historyList->insertItem(0, item);
+    item->setData(HistoryItemDelegate::DataRole, data);
+    item->setData(HistoryItemDelegate::TimestampRole, QDateTime::currentMSecsSinceEpoch());
+    item->setData(HistoryItemDelegate::FavoriteRole, false);
+    item->setData(HistoryItemDelegate::TypeRole, itemType);
 
-    QWidget *widget = new QWidget(historyList);
-    widget->setObjectName("historyItemWidget");
-    QVBoxLayout *layout = new QVBoxLayout(widget);
-    layout->setContentsMargins(8, 8, 8, 8);
-    layout->setSpacing(6);
-
-    QString timeStr = QDateTime::currentDateTime().toString("HH:mm");
-    QLabel *timeLabel = new QLabel(timeStr);
-    timeLabel->setObjectName("historyTimeLabel");
-    timeLabel->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Maximum);
-    timeLabel->setAlignment(Qt::AlignCenter);
-    const AppSettings::ThemePalette palette =
-        isLightTheme() ? AppSettings::getLightThemePalette() : AppSettings::getDarkThemePalette();
-    timeLabel->setStyleSheet(
-        QStringLiteral("background-color: %1; color: %2; border: 1px solid %3; border-radius: 7px; padding: 3px 8px;"
-                       "font-family: 'Microsoft YaHei'; font-weight: 700; font-size: 11px;")
-            .arg(palette.background, palette.text, palette.buttonHover));
-    layout->addWidget(timeLabel);
-
-    bool isTextItem = false;
-    int textBlockHeight = 0;
-
-    if (data.typeId() == QMetaType::QPixmap || data.typeId() == QMetaType::Type::QPixmap) {
-        layout->setContentsMargins(3, 3, 3, 3);
-        layout->setSpacing(2);
-
-        QPixmap pix = data.value<QPixmap>();
-        QLabel *imgLabel = new QLabel();
-        imgLabel->setAlignment(Qt::AlignCenter);
-        const int previewMaxWidth = qMax(120, itemWidth - 10);
-        const int previewMaxHeight = 260;
-        const QPixmap preview =
-            pix.scaled(previewMaxWidth, previewMaxHeight, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-        imgLabel->setPixmap(preview);
-        layout->addWidget(imgLabel);
-    } else {
-        isTextItem = true;
-        const int previewWidth = contentWidth;
-        QLabel *textLabel = new QLabel();
-        textLabel->setObjectName("historyTextLabel");
-        textLabel->setWordWrap(true);
-        textLabel->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-        textLabel->setFixedWidth(contentWidth);
-        textLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-        QFont textFont(QStringLiteral("\u5B8B\u4F53"), 12);
-        textFont.setStyleStrategy(QFont::PreferAntialias);
-        textLabel->setFont(textFont);
-        const QString textColor = isLightTheme() ? QStringLiteral("#2D2D2D") : QStringLiteral("#E8E8E8");
-        textLabel->setStyleSheet(QStringLiteral("color: %1;").arg(textColor));
-        textLabel->setText(
-            buildMultilineTextPreview(data.toString(), textLabel->fontMetrics(), textLabel->font(), previewWidth, 4));
-        const int lineHeight = textLabel->fontMetrics().lineSpacing();
-        const int maxTextHeight = (lineHeight * 4) + 6;
-        textBlockHeight = maxTextHeight;
-        textLabel->setMinimumHeight(lineHeight);
-        textLabel->setFixedHeight(maxTextHeight);
-        layout->addWidget(textLabel);
-    }
-
-    int finalItemHeight = qMax(72, layout->sizeHint().height() + 4);
-    if (isTextItem) {
-        finalItemHeight = qMax(finalItemHeight, textBlockHeight + 34);
-    }
-
-    item->setSizeHint(QSize(itemWidth, finalItemHeight));
-    historyList->setItemWidget(item, widget);
+    // 收藏区之后插入，保持"收藏在前、普通在后"。
+    historyList->insertItem(favoriteCount(), item);
+    setClipboardActiveItem(item);
     enforceHistoryLimit();
+    persistHistory();
 
-    // Two-phase relayout: immediate queued pass + delayed pass after geometry settles.
+    // 宽度相关的 sizeHint 需要在新条目 geometry 定型后重算一次。
     QTimer::singleShot(0, this, [this]() { relayoutHistoryItems(); });
-    QTimer::singleShot(AppSettings::kSidebarAnimationDurationMs + 30,
-                       this,
-                       [this]() { relayoutHistoryItems(); });
 }
 
 void MainWindow::enterEvent(QEnterEvent *event) {
@@ -808,7 +780,7 @@ void MainWindow::leaveEvent(QEvent *event)
         }
 
         if (leaveDockTimer && !geometry().contains(QCursor::pos())) {
-            leaveDockTimer->start(AppSettings::kSidebarAutoDockDelayMs);
+            leaveDockTimer->start(autoDockDelayMs());
         }
     }
     QMainWindow::leaveEvent(event);
@@ -878,7 +850,7 @@ void MainWindow::checkEdgeDocking() {
 
     if (!isDocked && !geometry().contains(QCursor::pos()) && leaveDockTimer &&
         !leaveDockTimer->isActive()) {
-        leaveDockTimer->start(AppSettings::kSidebarAutoDockDelayMs);
+        leaveDockTimer->start(autoDockDelayMs());
     }
 }
 
@@ -898,10 +870,7 @@ void MainWindow::onSettingsUpdated()
     if (isDocked) {
         dockSidebar(false);
     } else if (centralWidget) {
-        const AppSettings::ThemePalette palette =
-            isLightTheme() ? AppSettings::getLightThemePalette()
-                           : AppSettings::getDarkThemePalette();
-        centralWidget->setStyleSheet(expandedPanelStyleSheet(palette));
+        centralWidget->setStyleSheet(ThemeManager::expandedPanelStyleSheet(currentPalette()));
     }
 }
 
@@ -910,6 +879,7 @@ void MainWindow::clearClipboardHistory()
     if (historyList) {
         historyList->clear();
     }
+    HistoryStore::clearStore();
 }
 
 int MainWindow::currentHistoryLimit() const
@@ -927,8 +897,24 @@ void MainWindow::enforceHistoryLimit()
     }
 
     const int limit = currentHistoryLimit();
-    while (historyList->count() > limit) {
-        delete historyList->takeItem(historyList->count() - 1);
+    int excess = historyList->count() - limit;
+    bool trimmed = false;
+    while (excess > 0) {
+        // 从底部向上找第一条未收藏的条目删除；收藏条目受上限保护。
+        int row = historyList->count() - 1;
+        while (row >= 0 && historyList->item(row)->data(HistoryItemDelegate::FavoriteRole).toBool()) {
+            --row;
+        }
+        if (row < 0) {
+            break;
+        }
+        delete historyList->takeItem(row);
+        --excess;
+        trimmed = true;
+    }
+
+    if (trimmed) {
+        persistHistory();
     }
 }
 
@@ -1004,7 +990,7 @@ void MainWindow::onTogglePinned(bool checked)
 
     if (!shouldSuppressSidebar() && !isDocked && !geometry().contains(QCursor::pos()) &&
         leaveDockTimer) {
-        leaveDockTimer->start(AppSettings::kSidebarAutoDockDelayMs);
+        leaveDockTimer->start(autoDockDelayMs());
     }
 }
 
@@ -1053,6 +1039,11 @@ void MainWindow::updatePinnedUi()
 
 void MainWindow::onTrayLeftClicked()
 {
+    activateFromSecondInstance();
+}
+
+void MainWindow::activateFromSecondInstance()
+{
     show();
     raise();
     activateWindow();
@@ -1060,6 +1051,51 @@ void MainWindow::onTrayLeftClicked()
     if (!shouldSuppressSidebar()) {
         revealSidebarWithHold();
     }
+}
+
+void MainWindow::keyPressEvent(QKeyEvent *event)
+{
+    if (event->key() == Qt::Key_Escape && !isDocked && !sidebarPinned) {
+        dockSidebar(false);
+        event->accept();
+        return;
+    }
+    QMainWindow::keyPressEvent(event);
+}
+
+bool MainWindow::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::KeyPress) {
+        auto *keyEvent = static_cast<QKeyEvent *>(event);
+
+        if (watched == historyList) {
+            switch (keyEvent->key()) {
+            case Qt::Key_Escape:
+                if (!isDocked && !sidebarPinned) {
+                    dockSidebar(false);
+                }
+                return true;
+            case Qt::Key_Return:
+            case Qt::Key_Enter:
+                if (QListWidgetItem *item = historyList->currentItem()) {
+                    restoreHistoryItem(item);
+                    return true;
+                }
+                break;
+            case Qt::Key_Delete: {
+                const int row = historyList->currentRow();
+                if (row >= 0) {
+                    removeHistoryRow(row);
+                    return true;
+                }
+                break;
+            }
+            default:
+                break;
+            }
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
 }
 
 void MainWindow::revealSidebarWithHold()
@@ -1096,10 +1132,7 @@ void MainWindow::revealSidebarWithHold()
 
     clearMask();
     if (centralWidget) {
-        const AppSettings::ThemePalette palette =
-            isLightTheme() ? AppSettings::getLightThemePalette()
-                           : AppSettings::getDarkThemePalette();
-        centralWidget->setStyleSheet(expandedPanelStyleSheet(palette));
+        centralWidget->setStyleSheet(ThemeManager::expandedPanelStyleSheet(currentPalette()));
     }
     setGeometry(rect);
     isDocked = false;
@@ -1176,13 +1209,13 @@ void MainWindow::dockSidebar(bool animated)
     dockTriggerHeight = qBound(AppSettings::kMinDockStripHeight, stripHeight, AppSettings::kMaxDockStripHeight);
     const int safeStripRadius = qBound(0, stripBorderRadius, qMin(dockTriggerWidth, dockTriggerHeight) / 2);
 
-    const AppSettings::ThemePalette palette =
-        isLightTheme() ? AppSettings::getLightThemePalette() : AppSettings::getDarkThemePalette();
+    const AppSettings::ThemePalette palette = currentPalette();
     const QString stripColor = palette.buttonBackground;
 
     // Apply dock strip style (color and border radius)
     if (centralWidget) {
-        centralWidget->setStyleSheet(dockStripStyleSheet(palette, stripColor, safeStripRadius));
+        centralWidget->setStyleSheet(
+            ThemeManager::dockStripStyleSheet(palette, stripColor, safeStripRadius));
     }
 
     setMinimumWidth(0);
@@ -1256,10 +1289,7 @@ void MainWindow::expandSidebar(bool force)
         animation->stop();
     }
     if (centralWidget) {
-        const AppSettings::ThemePalette palette =
-            isLightTheme() ? AppSettings::getLightThemePalette()
-                           : AppSettings::getDarkThemePalette();
-        centralWidget->setStyleSheet(expandedPanelStyleSheet(palette));
+        centralWidget->setStyleSheet(ThemeManager::expandedPanelStyleSheet(currentPalette()));
     }
 
     if (force) {
@@ -1342,14 +1372,17 @@ void MainWindow::applyTheme()
     themeMode = normalizeThemeModeValue(themeMode);
     updateTopBarIcons();
     updateThemeToggleUi();
-    refreshHistoryItemsTextColor();
+
+    const AppSettings::ThemePalette palette = currentPalette();
+    if (historyDelegate) {
+        historyDelegate->setPalette(palette);
+    }
+    // 托盘右键菜单不是面板后代，挂到应用级样式上。
+    qApp->setStyleSheet(ThemeManager::menuStyleSheet(palette));
 
     if (!centralWidget) {
         return;
     }
-
-    const AppSettings::ThemePalette palette =
-        isLightTheme() ? AppSettings::getLightThemePalette() : AppSettings::getDarkThemePalette();
 
     if (isDocked) {
         const QSettings settings = AppSettings::createSettings();
@@ -1358,10 +1391,11 @@ void MainWindow::applyTheme()
                                         .toInt();
         const int safeStripRadius = qBound(0, stripBorderRadius, qMin(width(), height()) / 2);
         const QString stripColor = palette.buttonBackground;
-        centralWidget->setStyleSheet(dockStripStyleSheet(palette, stripColor, safeStripRadius));
+        centralWidget->setStyleSheet(
+            ThemeManager::dockStripStyleSheet(palette, stripColor, safeStripRadius));
         updateDockMask();
     } else {
-        centralWidget->setStyleSheet(expandedPanelStyleSheet(palette));
+        centralWidget->setStyleSheet(ThemeManager::expandedPanelStyleSheet(palette));
     }
 
     relayoutHistoryItems();
@@ -1394,48 +1428,9 @@ bool MainWindow::isLightTheme() const
     return currentThemeMode() == QStringLiteral("light");
 }
 
-void MainWindow::refreshHistoryItemsTextColor()
+AppSettings::ThemePalette MainWindow::currentPalette() const
 {
-    if (!historyList || !historyList->viewport()) {
-        return;
-    }
-
-    const AppSettings::ThemePalette palette =
-        isLightTheme() ? AppSettings::getLightThemePalette() : AppSettings::getDarkThemePalette();
-    const QString textColor = isLightTheme() ? QStringLiteral("#2D2D2D") : QStringLiteral("#E8E8E8");
-    const QString timeLabelStyle =
-        QStringLiteral("background-color: %1; color: %2; border: 1px solid %3; border-radius: 7px; padding: 3px 8px;"
-                       "font-family: 'Microsoft YaHei'; font-weight: 700; font-size: 11px;")
-            .arg(palette.background, palette.text, palette.buttonHover);
-
-    const int viewportWidth = historyList->viewport()->width();
-    const int listWidth = historyList->width();
-
-    for (int i = 0; i < historyList->count(); ++i) {
-        QListWidgetItem *item = historyList->item(i);
-        if (!item) {
-            continue;
-        }
-
-        QWidget *widget = historyList->itemWidget(item);
-        if (!widget) {
-            continue;
-        }
-
-        QLabel *timeLabel = widget->findChild<QLabel *>(QStringLiteral("historyTimeLabel"));
-        if (timeLabel) {
-            timeLabel->setStyleSheet(timeLabelStyle);
-        }
-
-        QLabel *textLabel = widget->findChild<QLabel *>(QStringLiteral("historyTextLabel"));
-        if (textLabel) {
-            QFont textFont(QStringLiteral("\u5B8B\u4F53"), 12);
-            textFont.setStyleStrategy(QFont::PreferAntialias);
-            textLabel->setFont(textFont);
-            textLabel->setStyleSheet(QStringLiteral("color: %1;").arg(textColor));
-        }
-    }
-    historyList->viewport()->update();
+    return ThemeManager::paletteForMode(themeMode);
 }
 
 void MainWindow::relayoutHistoryItems()
@@ -1444,44 +1439,7 @@ void MainWindow::relayoutHistoryItems()
         return;
     }
 
-    const int viewportWidth = historyList->viewport()->width();
-    const int listWidth = historyList->width();
-    const int resolvedListWidth = qMax(160, qMax(viewportWidth, listWidth));
-    const int itemWidth = qMax(160, resolvedListWidth - 12);
-    const int contentWidth = qMax(120, itemWidth - 16);
-
-    for (int i = 0; i < historyList->count(); ++i) {
-        QListWidgetItem *item = historyList->item(i);
-        if (!item) {
-            continue;
-        }
-
-        QWidget *widget = historyList->itemWidget(item);
-        if (!widget) {
-            continue;
-        }
-
-        QLabel *textLabel = widget->findChild<QLabel *>(QStringLiteral("historyTextLabel"));
-        if (textLabel) {
-            textLabel->setFixedWidth(contentWidth);
-            const QString textData = item->data(Qt::UserRole).toString();
-            textLabel->setText(buildMultilineTextPreview(textData,
-                                                         textLabel->fontMetrics(),
-                                                         textLabel->font(),
-                                                         contentWidth,
-                                                         4));
-
-            const int lineHeight = textLabel->fontMetrics().lineSpacing();
-            const int maxTextHeight = (lineHeight * 4) + 6;
-            textLabel->setFixedHeight(maxTextHeight);
-
-            const int finalItemHeight = qMax(72, qMax(widget->sizeHint().height() + 4, maxTextHeight + 34));
-            item->setSizeHint(QSize(itemWidth, finalItemHeight));
-        } else {
-            item->setSizeHint(QSize(itemWidth, qMax(72, widget->sizeHint().height() + 4)));
-        }
-    }
-
+    // 条目高度由 delegate 依据当前视口宽度动态计算，宽度变化后只需重新布局。
     historyList->doItemsLayout();
     historyList->viewport()->update();
 }
@@ -1495,6 +1453,14 @@ void MainWindow::saveDockStripTop(int top)
     QSettings settings = AppSettings::createSettings();
     settings.setValue(AppSettings::kDockStripTop, top);
     settings.sync();
+}
+
+int MainWindow::autoDockDelayMs() const
+{
+    const QSettings settings = AppSettings::createSettings();
+    return AppSettings::normalizeAutoDockDelay(
+        settings.value(AppSettings::kAutoDockDelayMs, AppSettings::kDefaultAutoDockDelayMs)
+            .toInt());
 }
 
 void MainWindow::resizeEvent(QResizeEvent *event)

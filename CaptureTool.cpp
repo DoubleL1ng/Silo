@@ -1,6 +1,8 @@
 #include "CaptureTool.h"
 
 #include "AppSettings.h"
+#include "FileSaver.h"
+#include "ThemeManager.h"
 
 #include <QCoreApplication>
 #include <QCursor>
@@ -22,6 +24,49 @@
 #include <QVBoxLayout>
 #include <QWidget>
 #include <QtGlobal>
+
+namespace {
+
+QRect virtualDesktopGeometry()
+{
+    QRect rect;
+    const QList<QScreen *> screens = QGuiApplication::screens();
+    for (QScreen *screen : screens) {
+        rect = rect.united(screen->geometry());
+    }
+    return rect;
+}
+
+// 把所有显示器按逻辑位置拼成一张虚拟桌面图，DPR 取各屏最大值。
+QPixmap grabVirtualDesktop(const QRect &virtualRect)
+{
+    const QList<QScreen *> screens = QGuiApplication::screens();
+    if (screens.isEmpty() || !virtualRect.isValid()) {
+        return QPixmap();
+    }
+
+    qreal dpr = 1.0;
+    for (QScreen *screen : screens) {
+        dpr = qMax(dpr, screen->devicePixelRatio());
+    }
+
+    QPixmap canvas(qRound(virtualRect.width() * dpr), qRound(virtualRect.height() * dpr));
+    canvas.setDevicePixelRatio(dpr);
+    canvas.fill(Qt::black);
+    QPainter painter(&canvas);
+    for (QScreen *screen : screens) {
+        const QPixmap shot = screen->grabWindow(0);
+        if (shot.isNull()) {
+            continue;
+        }
+        const QRect local = screen->geometry().translated(-virtualRect.topLeft());
+        painter.drawPixmap(QPointF(local.topLeft()), shot);
+    }
+    painter.end();
+    return canvas;
+}
+
+} // namespace
 
 class CapturePreviewDialog : public QDialog {
 public:
@@ -45,6 +90,8 @@ public:
 
         connect(buttonBox, &QDialogButtonBox::accepted, this, &QDialog::accept);
         connect(buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
+
+        setStyleSheet(ThemeManager::dialogStyleSheet(ThemeManager::paletteFromSettings()));
     }
 
     QPushButton *saveButton() const { return saveButton_; }
@@ -60,7 +107,6 @@ public:
         setAttribute(Qt::WA_OpaquePaintEvent);
         setAttribute(Qt::WA_DeleteOnClose);
         setFocusPolicy(Qt::StrongFocus);
-        setWindowState(Qt::WindowFullScreen);
         setCursor(Qt::CrossCursor);
     }
 protected:
@@ -93,18 +139,18 @@ protected:
     }
     void mousePressEvent(QMouseEvent *e) override {
         tool->selecting = true;
-        tool->selectionStart = tool->selectionEnd = e->globalPosition().toPoint();
+        tool->selectionStart = tool->selectionEnd = e->position().toPoint();
         update();
     }
     void mouseMoveEvent(QMouseEvent *e) override {
         if (tool->selecting) {
-            tool->selectionEnd = e->globalPosition().toPoint();
+            tool->selectionEnd = e->position().toPoint();
             update();
         }
     }
     void mouseReleaseEvent(QMouseEvent *e) override {
         if (tool->selecting) {
-            tool->selectionEnd = e->globalPosition().toPoint();
+            tool->selectionEnd = e->position().toPoint();
             tool->finishSelection();
         }
     }
@@ -123,7 +169,7 @@ private:
 
 CaptureTool::CaptureTool(QObject *parent) : QObject(parent), overlay(nullptr), selecting(false) {}
 
-// ֱ�����������ͼ
+// 直接启动区域截图
 void CaptureTool::startCapture() { captureRegion(); }
 
 void CaptureTool::captureFullScreen() {
@@ -134,11 +180,7 @@ void CaptureTool::captureFullScreen() {
         QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 50);
     }
 
-    QScreen *s = QGuiApplication::primaryScreen();
-    QPixmap screenShot;
-    if (s) {
-        screenShot = s->grabWindow(0);
-    }
+    QPixmap screenShot = grabVirtualDesktop(virtualDesktopGeometry());
 
     if (restoreHostWindow) {
         hostWindow->show();
@@ -150,8 +192,8 @@ void CaptureTool::captureFullScreen() {
 }
 
 void CaptureTool::captureRegion() {
-    QScreen *screen = QGuiApplication::primaryScreen();
-    if (!screen) {
+    const QRect virtualRect = virtualDesktopGeometry();
+    if (!virtualRect.isValid()) {
         return;
     }
 
@@ -162,7 +204,7 @@ void CaptureTool::captureRegion() {
         QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 50);
     }
 
-    frozenScreen = screen->grabWindow(0);
+    frozenScreen = grabVirtualDesktop(virtualRect);
 
     if (restoreHostWindow) {
         hostWindow->show();
@@ -189,6 +231,7 @@ void CaptureTool::captureRegion() {
             emit regionCaptureStateChanged(false);
         }
     });
+    overlay->setGeometry(virtualRect);
     overlay->show();
     overlay->activateWindow();
     overlay->setFocus();
@@ -235,12 +278,20 @@ void CaptureTool::finishSelection() {
 void CaptureTool::confirmAndEmit(const QPixmap &pixmap) {
     if (pixmap.isNull()) return;
 
+    const QSettings settings = AppSettings::createSettings();
+    if (settings.value(AppSettings::kCaptureDirectToHistory,
+                       AppSettings::kDefaultCaptureDirectToHistory)
+            .toBool()) {
+        emit screenshotTaken(pixmap);
+        return;
+    }
+
     CapturePreviewDialog dialog(pixmap);
     emit previewDialogStateChanged(true);
     connect(dialog.saveButton(), &QPushButton::clicked, &dialog, [this, &pixmap, &dialog]() {
         QString savedPath;
         QString errorText;
-        if (savePixmapToConfiguredPath(pixmap, &savedPath, &errorText)) {
+        if (FileSaver::savePixmapToConfiguredPath(pixmap, &savedPath, &errorText)) {
             QMessageBox::information(&dialog,
                                      QStringLiteral("\u622a\u56fe\u5df2\u4fdd\u5b58"),
                                      QStringLiteral("\u5df2\u4fdd\u5b58\u5230\uff1a\n%1")
@@ -257,63 +308,4 @@ void CaptureTool::confirmAndEmit(const QPixmap &pixmap) {
     const int result = dialog.exec();
     emit previewDialogStateChanged(false);
     if (result == QDialog::Accepted) emit screenshotTaken(pixmap);
-}
-
-bool CaptureTool::savePixmapToConfiguredPath(const QPixmap &pixmap,
-                                             QString *savedPath,
-                                             QString *errorText) const
-{
-    if (pixmap.isNull()) {
-        if (errorText) {
-            *errorText = QStringLiteral("\u622a\u56fe\u6570\u636e\u4e3a\u7a7a\u3002");
-        }
-        return false;
-    }
-
-    QSettings settings = AppSettings::createSettings();
-    const QString dirPath = AppSettings::normalizeSavePath(
-        settings.value(AppSettings::kSavePath, AppSettings::defaultSavePath()).toString());
-
-    QDir dir(dirPath);
-    if (!dir.exists() && !dir.mkpath(QStringLiteral("."))) {
-        if (errorText) {
-            *errorText = QStringLiteral("\u4fdd\u5b58\u76ee\u5f55\u4e0d\u5b58\u5728\u4e14\u65e0\u6cd5\u521b\u5efa\uff1a\n%1")
-                             .arg(QDir::toNativeSeparators(dirPath));
-        }
-        return false;
-    }
-
-    const QString format = AppSettings::normalizeSaveFormat(
-        settings.value(AppSettings::kSaveFormat, AppSettings::kDefaultSaveFormat).toString());
-    const QString extension =
-        (format == QStringLiteral("JPG")) ? QStringLiteral("jpg") : QStringLiteral("png");
-
-    const QString timestamp =
-        QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz"));
-    const QString baseName = QStringLiteral("Silo_%1").arg(timestamp);
-
-    QString filePath =
-        dir.filePath(QStringLiteral("%1.%2").arg(baseName, extension));
-    int suffix = 1;
-    while (QFileInfo::exists(filePath)) {
-        filePath = dir.filePath(
-            QStringLiteral("%1_%2.%3").arg(baseName).arg(suffix++).arg(extension));
-    }
-
-    const QByteArray formatBytes = format.toLatin1();
-    if (!pixmap.save(filePath, formatBytes.constData())) {
-        if (errorText) {
-            *errorText = QStringLiteral("\u5199\u5165\u6587\u4ef6\u5931\u8d25\uff1a\n%1")
-                             .arg(QDir::toNativeSeparators(filePath));
-        }
-        return false;
-    }
-
-    if (savedPath) {
-        *savedPath = filePath;
-    }
-    if (errorText) {
-        errorText->clear();
-    }
-    return true;
 }

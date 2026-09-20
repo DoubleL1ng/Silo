@@ -150,6 +150,7 @@ void TrayIcon::showSettings()
     settings.setValue(AppSettings::kSavePath, dialog.savePath());
     settings.setValue(AppSettings::kSaveFormat, dialog.saveFormat());
     settings.setValue(AppSettings::kHideSidebar, dialog.hideSidebar());
+    settings.setValue(AppSettings::kCaptureDirectToHistory, dialog.directToHistory());
     settings.setValue(AppSettings::kHistoryMaxItems, dialog.historyMaxItems());
 
 #ifdef Q_OS_WIN

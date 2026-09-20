@@ -1,37 +1,70 @@
 #include "MainWindow.h"
 #include "AppSettings.h"
 #include <QApplication>
-#include <QDir>
+#include <QDebug>
+#include <QFont>
 #include <QIcon>
-#include <QLockFile>
-#include <QMessageBox>
-#include <QStandardPaths>
+#include <QLocalServer>
+#include <QLocalSocket>
+
+namespace {
+constexpr auto kInstanceServerName = "Silo_single_instance";
+
+// è¿æ¥åˆ°å·²è¿è¡Œå®ä¾‹å¹¶å‘å‡ºå”¤èµ·ä¿¡å·ï¼›è¿æ¥å¤±è´¥è¯´æ˜æ²¡æœ‰å®ä¾‹åœ¨è¿è¡Œã€‚
+bool notifyRunningInstance()
+{
+    QLocalSocket socket;
+    socket.connectToServer(QString::fromLatin1(kInstanceServerName));
+    if (!socket.waitForConnected(300)) {
+        return false;
+    }
+    socket.write("activate");
+    socket.waitForBytesWritten(300);
+    socket.disconnectFromServer();
+    return true;
+}
+} // namespace
 
 int main(int argc, char *argv[])
 {
     QApplication a(argc, argv);
+
+    QFont baseFont;
+    baseFont.setFamilies({QStringLiteral("Segoe UI Variable Text"),
+                          QStringLiteral("Microsoft YaHei UI"),
+                          QStringLiteral("Microsoft YaHei")});
+    baseFont.setPixelSize(14);
+    a.setFont(baseFont);
+
     a.setOrganizationName(AppSettings::kOrganization);
     a.setApplicationName(QStringLiteral("Silo"));
     a.setApplicationDisplayName(QStringLiteral("\u4fa7\u5f71"));
 
-    const QString lockPath =
-        QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
-            .filePath(QStringLiteral("Silo_single_instance.lock"));
-    QLockFile singleInstanceLock(lockPath);
-    singleInstanceLock.setStaleLockTime(5000);
-    if (!singleInstanceLock.tryLock(100)) {
-        QMessageBox::information(nullptr,
-                                 QStringLiteral("\u63d0\u793a"),
-                                 QStringLiteral("\u4fa7\u5f71\u5df2\u5728\u8fd0\u884c\uff0c\u8bf7\u52ff\u91cd\u590d\u542f\u52a8\u3002"));
+    if (notifyRunningInstance()) {
+        // å·²æœ‰å®ä¾‹åœ¨è¿è¡Œï¼šå·²é€šçŸ¥å…¶å”¤èµ·ä¸»çª—å£ï¼Œæœ¬è¿›ç¨‹é€€å‡ºã€‚
         return 0;
+    }
+
+    QLocalServer::removeServer(QString::fromLatin1(kInstanceServerName));
+    auto *instanceServer = new QLocalServer(&a);
+    if (!instanceServer->listen(QString::fromLatin1(kInstanceServerName))) {
+        qWarning() << "[SingleInstance] local server listen failed:"
+                   << instanceServer->errorString();
     }
 
     const QIcon appIcon(QStringLiteral(":/icons/silo_logo.ico"));
     if (!appIcon.isNull()) {
         a.setWindowIcon(appIcon);
     }
-    a.setQuitOnLastWindowClosed(false);// ÔÊĞí¹Ø±ÕÖ÷´°¿Úºó¼ÌĞøÔÚÏµÍ³ÍĞÅÌÔËĞĞ
+    a.setQuitOnLastWindowClosed(false);// å…è®¸å…³é—­ä¸»çª—å£åç»§ç»­åœ¨ç³»ç»Ÿæ‰˜ç›˜è¿è¡Œ
     MainWindow w;
-    w.show(); // Æô¶¯Ê±ÏÔÊ¾Ö÷´°¿Ú£¬ÓÃ»§¿ÉÒÔÑ¡Ôñ½«Æä¿¿±ßÒş²Ø
+    QObject::connect(instanceServer, &QLocalServer::newConnection, &w, [instanceServer, &w]() {
+        QLocalSocket *client = instanceServer->nextPendingConnection();
+        if (client) {
+            client->deleteLater();
+        }
+        w.activateFromSecondInstance();
+    });
+    w.show(); // å¯åŠ¨æ—¶æ˜¾ç¤ºä¸»çª—å£ï¼Œç”¨æˆ·å¯ä»¥é€‰æ‹©å°†å…¶é è¾¹éšè—
     return a.exec();
 }

@@ -15,6 +15,7 @@
 
 class TrayIcon;
 class CaptureTool;
+class HistoryItemDelegate;
 class QToolButton;
 
 class MainWindow : public QMainWindow
@@ -23,6 +24,7 @@ class MainWindow : public QMainWindow
 public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow();
+    void activateFromSecondInstance();
 
 protected:
     void showEvent(QShowEvent *event) override;
@@ -32,11 +34,13 @@ protected:
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private slots:
     void checkEdgeDocking();
     void onClipboardChanged();
-    void addClipboardItem(const QVariant &data);
+    void addClipboardItem(const QVariant &data, int itemType = -1);
     void onItemClicked(QListWidgetItem *item); 
     void onCustomContextMenu(const QPoint &pos); 
     void onSettingsUpdated();
@@ -69,16 +73,29 @@ private:
     void updatePinnedUi();
     void applySuppressionState();
     void onToggleTheme();
-    void refreshHistoryItemsTextColor();
     void relayoutHistoryItems();
     void saveDockStripTop(int top);
-    
+    int autoDockDelayMs() const;
+    AppSettings::ThemePalette currentPalette() const;
+    void restoreHistoryItem(QListWidgetItem *item);
+    void copyHistoryDataToClipboard(const QVariant &data, int itemType);
+    int itemTypeOf(const QVariant &data) const;
+
+    // æ”¶è— / è¿‡æ»¤ / æŒä¹…åŒ–
+    void toggleFavorite(QListWidgetItem *item);
+    void setClipboardActiveItem(QListWidgetItem *item);
+    int favoriteCount() const;
+    void persistHistory();
+    void loadHistory();
+    void removeHistoryRow(int row);
+
     TrayIcon *tray; 
     CaptureTool *captureTool;
     
     QWidget *centralWidget;
     QVBoxLayout *mainLayout;
     QListWidget *historyList;
+    HistoryItemDelegate *historyDelegate = nullptr;
     QToolButton *githubButton = nullptr;
     QToolButton *pinButton = nullptr;
     QToolButton *themeToggleButton = nullptr;
@@ -107,8 +124,9 @@ private:
     bool regionCaptureShouldHideSidebar = false;
     bool previewDialogVisible = false;
     QString themeMode = AppSettings::kDefaultThemeMode;
+    bool historyLoading = false;
     
-    // ĞÂÔö£ºÓÃÓÚ·ÀÖ¹¼ôÌù°åÎŞÏŞ¸´ÖÆµÄËø
+    // æ–°å¢ï¼šç”¨äºé˜²æ­¢å‰ªè´´æ¿æ— é™å¤åˆ¶çš„é”
     bool ignoreClipboardChange = false;
     QString lastClipboardSignature;
     qint64 lastClipboardChangeAtMs = 0;

@@ -8,5 +8,6 @@
         <file alias="pin.svg">icons/pin.svg</file>
         <file alias="settings.svg">icons/settings.svg</file>
         <file alias="shutdown.svg">icons/shutdown.svg</file>
+        <file alias="check_white.svg">icons/check_white.svg</file>
     </qresource>
 </RCC>

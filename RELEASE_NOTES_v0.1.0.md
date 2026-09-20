@@ -1,4 +1,4 @@
-# ²àÓ°£¨Silo£©v0.1.0 Release Notes
+# ä¾§å½±ï¼ˆSiloï¼‰v0.1.0 Release Notes
 
 Date: 2026-03-16
 

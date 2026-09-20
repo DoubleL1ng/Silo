@@ -1,6 +1,7 @@
 #include "SettingsDialog.h"
 
 #include "AppSettings.h"
+#include "ThemeManager.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -53,6 +54,8 @@ QString SettingsDialog::saveFormat() const
 
 bool SettingsDialog::hideSidebar() const { return hideSidebarCheck->isChecked(); }
 
+bool SettingsDialog::directToHistory() const { return directToHistoryCheck->isChecked(); }
+
 int SettingsDialog::historyMaxItems() const
 {
     bool ok = false;
@@ -86,6 +89,11 @@ int SettingsDialog::dockStripBorderRadius() const
     return dockStripRadiusSpin->value();
 }
 
+int SettingsDialog::autoDockDelayMs() const
+{
+    return AppSettings::normalizeAutoDockDelay(autoDockDelaySpin->value());
+}
+
 void SettingsDialog::accept()
 {
     const QString normalizedPath = AppSettings::normalizeSavePath(savePathEdit->text());
@@ -104,6 +112,7 @@ void SettingsDialog::accept()
     settings.setValue(AppSettings::kDockStripWidth, dockStripWidth());
     settings.setValue(AppSettings::kDockStripHeight, dockStripHeight());
     settings.setValue(AppSettings::kDockStripBorderRadius, dockStripBorderRadius());
+    settings.setValue(AppSettings::kAutoDockDelayMs, autoDockDelayMs());
     settings.sync();
     
     QDialog::accept();
@@ -113,17 +122,19 @@ void SettingsDialog::buildUi()
 {
     setWindowTitle(QStringLiteral("\u8bbe\u7f6e - \u4fa7\u5f71"));
     setModal(true);
-    resize(560, 520);
+    resize(430, 500);
 
     QVBoxLayout *rootLayout = new QVBoxLayout(this);
-    rootLayout->setContentsMargins(14, 14, 14, 14);
-    rootLayout->setSpacing(10);
+    rootLayout->setContentsMargins(16, 14, 16, 12);
+    rootLayout->setSpacing(12);
 
     QGroupBox *generalGroup = new QGroupBox(QStringLiteral("\u622a\u56fe\u4e0e\u4fdd\u5b58"), this);
     QFormLayout *generalLayout = new QFormLayout(generalGroup);
     generalLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     generalLayout->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
     generalLayout->setFormAlignment(Qt::AlignTop);
+    generalLayout->setVerticalSpacing(8);
+    generalLayout->setContentsMargins(2, 2, 2, 0);
 
     hotkeyEdit = new QKeySequenceEdit(this);
     generalLayout->addRow(QStringLiteral("\u622a\u56fe\u5feb\u6377\u952e:"), hotkeyEdit);
@@ -155,14 +166,25 @@ void SettingsDialog::buildUi()
     hideSidebarCheck = new QCheckBox(QStringLiteral("\u533a\u57df\u622a\u56fe\u65f6\u9690\u85cf\u4fa7\u8fb9\u680f"), this);
     generalLayout->addRow(QString(), hideSidebarCheck);
 
+    directToHistoryCheck =
+        new QCheckBox(QStringLiteral("\u622a\u56fe\u540e\u76f4\u63a5\u5199\u5165\u5386\u53f2\uff08\u8df3\u8fc7\u9884\u89c8\u786e\u8ba4\uff09"), this);
+    generalLayout->addRow(QString(), directToHistoryCheck);
+
+    QGroupBox *historyGroup = new QGroupBox(QStringLiteral("\u5386\u53f2"), this);
+    QFormLayout *historyLayout = new QFormLayout(historyGroup);
+    historyLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    historyLayout->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    historyLayout->setVerticalSpacing(8);
+    historyLayout->setContentsMargins(2, 2, 2, 0);
+
     historyLimitCombo = new QComboBox(this);
     historyLimitCombo->addItem(QStringLiteral("30"));
     historyLimitCombo->addItem(QStringLiteral("50"));
     historyLimitCombo->addItem(QStringLiteral("100"));
-    generalLayout->addRow(QStringLiteral("\u5386\u53f2\u4e0a\u9650:"), historyLimitCombo);
+    historyLayout->addRow(QStringLiteral("\u5386\u53f2\u4e0a\u9650:"), historyLimitCombo);
 
     clearHistoryButton = new QPushButton(QStringLiteral("\u6e05\u7a7a\u526a\u8d34\u677f\u5386\u53f2"), this);
-    generalLayout->addRow(QString(), clearHistoryButton);
+    historyLayout->addRow(QString(), clearHistoryButton);
     connect(clearHistoryButton, &QPushButton::clicked, this, [this]() {
         clearHistoryRequested = true;
         clearHistoryButton->setText(QStringLiteral("\u5df2\u6807\u8bb0\uff1a\u4fdd\u5b58\u540e\u6e05\u7a7a\u5386\u53f2"));
@@ -170,7 +192,7 @@ void SettingsDialog::buildUi()
 
     QGroupBox *dockGroup = new QGroupBox(QStringLiteral("\u505c\u9760\u6761"), this);
     QGridLayout *dockLayout = new QGridLayout(dockGroup);
-    dockLayout->setContentsMargins(10, 8, 10, 8);
+    dockLayout->setContentsMargins(2, 2, 2, 0);
     dockLayout->setHorizontalSpacing(10);
     dockLayout->setVerticalSpacing(8);
 
@@ -192,26 +214,35 @@ void SettingsDialog::buildUi()
     dockStripRadiusSpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
     dockStripRadiusSpin->setToolTip(QStringLiteral("\u53ef\u76f4\u63a5\u8f93\u5165\u6570\u5b57\u6216\u4f7f\u7528\u9f20\u6807\u6eda\u8f6e\u8c03\u6574"));
 
+    autoDockDelaySpin = new QSpinBox(this);
+    autoDockDelaySpin->setRange(AppSettings::kMinAutoDockDelayMs, AppSettings::kMaxAutoDockDelayMs);
+    autoDockDelaySpin->setSingleStep(100);
+    autoDockDelaySpin->setSuffix(QStringLiteral(" ms"));
+    autoDockDelaySpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
+    autoDockDelaySpin->setToolTip(QStringLiteral("\u9f20\u6807\u79fb\u51fa\u9762\u677f\u540e\u81ea\u52a8\u6536\u8d77\u4fa7\u8fb9\u680f\u7684\u5ef6\u8fdf\uff0c0 \u8868\u793a\u7acb\u5373\u6536\u8d77"));
+
     dockLayout->addWidget(new QLabel(QStringLiteral("\u5bbd\u5ea6:"), this), 0, 0);
     dockLayout->addWidget(dockStripWidthSpin, 0, 1);
     dockLayout->addWidget(new QLabel(QStringLiteral("\u9ad8\u5ea6:"), this), 0, 2);
     dockLayout->addWidget(dockStripHeightSpin, 0, 3);
     dockLayout->addWidget(new QLabel(QStringLiteral("\u5706\u89d2\u534a\u5f84:"), this), 1, 0);
     dockLayout->addWidget(dockStripRadiusSpin, 1, 1);
+    dockLayout->addWidget(new QLabel(QStringLiteral("\u6536\u8d77\u5ef6\u8fdf:"), this), 1, 2);
+    dockLayout->addWidget(autoDockDelaySpin, 1, 3);
     dockLayout->setColumnStretch(1, 1);
     dockLayout->setColumnStretch(3, 1);
 
     QGroupBox *systemGroup = new QGroupBox(QStringLiteral("\u7cfb\u7edf"), this);
     QVBoxLayout *systemLayout = new QVBoxLayout(systemGroup);
-    systemLayout->setContentsMargins(10, 8, 10, 8);
-    systemLayout->setSpacing(8);
+    systemLayout->setContentsMargins(2, 2, 2, 0);
+    systemLayout->setSpacing(6);
 
     autoStartCheck = new QCheckBox(QStringLiteral("\u5f00\u673a\u81ea\u52a8\u8fd0\u884c"), this);
 #ifdef Q_OS_WIN
     systemLayout->addWidget(autoStartCheck);
 #else
     autoStartCheck->setEnabled(false);
-    autoStartCheck->setToolTip(QStringLiteral("½ö Windows ¿ÉÓÃ"));
+    autoStartCheck->setToolTip(QStringLiteral("ä»… Windows å¯ç”¨"));
     systemLayout->addWidget(autoStartCheck);
 #endif
 
@@ -223,6 +254,7 @@ void SettingsDialog::buildUi()
     systemLayout->addWidget(hintLabel);
 
     rootLayout->addWidget(generalGroup);
+    rootLayout->addWidget(historyGroup);
     rootLayout->addWidget(dockGroup);
     rootLayout->addWidget(systemGroup);
     rootLayout->addStretch(1);
@@ -239,38 +271,14 @@ void SettingsDialog::buildUi()
 
 void SettingsDialog::applyTheme()
 {
-    // ÉèÖÃÃæ°åÊ¼ÖÕÊ¹ÓÃÇ³É«Ä£Ê½
-    const AppSettings::ThemePalette palette = AppSettings::getLightThemePalette();
+    const AppSettings::ThemePalette palette = ThemeManager::paletteFromSettings();
 
-    // Apply palette for title bar and overall appearance
     QPalette dlgPalette;
     dlgPalette.setColor(QPalette::Window, QColor(palette.background));
     dlgPalette.setColor(QPalette::WindowText, QColor(palette.text));
     setPalette(dlgPalette);
 
-    setStyleSheet(QStringLiteral(
-                     "QDialog { background-color: %1; color: %2; }"
-                     "QGroupBox { border: 1px solid %3; border-radius: 8px; margin-top: 10px; padding-top: 8px; font-weight: 600; color: %2; }"
-                     "QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }"
-                     "QLabel { color: %2; }"
-                     "QLabel#hintLabel { color: %4; }"
-                     "QLineEdit, QComboBox, QSpinBox, QKeySequenceEdit { background-color: %5; color: %2; border: 1px solid %3; border-radius: 6px; min-height: 30px; padding: 2px 8px; }"
-                     "QSpinBox::up-button { display: none; }"
-                     "QSpinBox::down-button { display: none; }"
-                     "QComboBox::drop-down { border: none; width: 24px; }"
-                     "QPushButton { background-color: %6; color: %2; border: 1px solid %3; border-radius: 6px; min-height: 30px; padding: 0 12px; }"
-                     "QPushButton:hover { background-color: %7; color: #FFFFFF; }"
-                     "QPushButton:pressed { background-color: %8; color: #FFFFFF; }"
-                     "QCheckBox { color: %2; min-height: 24px; }"
-                     "QDialogButtonBox QPushButton { min-width: 92px; }")
-                     .arg(palette.background,
-                          palette.text,
-                          palette.border,
-                          palette.secondaryText,
-                          palette.secondaryBackground,
-                          palette.buttonBackground,
-                          palette.buttonHover,
-                          palette.buttonPressed));
+    setStyleSheet(ThemeManager::dialogStyleSheet(palette));
 }
 
 void SettingsDialog::loadCurrentSettings()
@@ -293,6 +301,10 @@ void SettingsDialog::loadCurrentSettings()
     hideSidebarCheck->setChecked(
         settings.value(AppSettings::kHideSidebar, AppSettings::kDefaultHideSidebar).toBool());
 
+    directToHistoryCheck->setChecked(
+        settings.value(AppSettings::kCaptureDirectToHistory, AppSettings::kDefaultCaptureDirectToHistory)
+            .toBool());
+
     const int historyLimit = AppSettings::normalizeHistoryMaxItems(
         settings.value(AppSettings::kHistoryMaxItems, AppSettings::kDefaultHistoryMaxItems)
             .toInt());
@@ -312,6 +324,11 @@ void SettingsDialog::loadCurrentSettings()
     dockStripWidthSpin->setValue(stripWidth);
     dockStripHeightSpin->setValue(stripHeight);
     dockStripRadiusSpin->setValue(stripRadius);
+
+    const int autoDockDelay = AppSettings::normalizeAutoDockDelay(
+        settings.value(AppSettings::kAutoDockDelayMs, AppSettings::kDefaultAutoDockDelayMs)
+            .toInt());
+    autoDockDelaySpin->setValue(autoDockDelay);
 
 #ifdef Q_OS_WIN
     QSettings bootSettings(QString::fromLatin1(kAutoStartRegPath), QSettings::NativeFormat);

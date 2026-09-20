@@ -1,74 +1,74 @@
-# ��Ӱ��Silo��������裨Qt Creator ���ְ棩
+# 侧影（Silo）打包步骤（Qt Creator 新手版）
 
-���ĵ�Ŀ�꣺
-- ����� Release �汾�Ĳ�Ӱ��Silo����ִ���ļ���Silo.exe��
-- ʹ�� windeployqt ���� Qt ���п�
-- ʹ�� Inno Setup ���ɰ�װ�� Setup.exe
+本文档目标：
+- 编译出 Release 版本的侧影（Silo）可执行文件（Silo.exe）
+- 使用 windeployqt 补齐 Qt 运行库
+- 使用 Inno Setup 生成安装包 Setup.exe
 
-## 1. ׼������
+## 1. 准备环境
 
-��Ҫ��װ���¹��ߣ�
-1. Visual Studio 2022����װ�������أ�Desktop development with C++��
-2. Qt Online Installer�����鰲װ Qt 6.x�����ѡ�� `msvc2022_64`��
-3. Qt Creator��ͨ���� Qt һ��װ��
-4. Inno Setup����������װ������ѡ��
+需要安装以下工具：
+1. Visual Studio 2022（安装工作负载：Desktop development with C++）
+2. Qt Online Installer（建议安装 Qt 6.x，组件选择 `msvc2022_64`）
+3. Qt Creator（通常和 Qt 一起安装）
+4. Inno Setup（用于做安装包，可选）
 
-���鱣�ֱ�����һ�£�
-- Qt �׼�ѡ `MSVC 2022 64-bit`
-- ��������� MinGW �� MSVC
+建议保持编译器一致：
+- Qt 套件选 `MSVC 2022 64-bit`
+- 不建议混用 MinGW 和 MSVC
 
-## 2. �� Qt Creator �򿪹���
+## 2. 用 Qt Creator 打开工程
 
-1. �� Qt Creator
-2. ѡ�� File -> Open File or Project
-3. ѡ��ǰĿ¼�µ� `CMakeLists.txt`
-4. �� Configure Project ҳ��ѡ�� Kit��`Desktop Qt 6.x MSVC2022 64bit`
-5. ��� Configure
+1. 打开 Qt Creator
+2. 选择 File -> Open File or Project
+3. 选择当前目录下的 `CMakeLists.txt`
+4. 在 Configure Project 页面选择 Kit：`Desktop Qt 6.x MSVC2022 64bit`
+5. 点击 Configure
 
-�״����óɹ���Qt Creator ���Զ����ɹ���Ŀ¼��
+首次配置成功后，Qt Creator 会自动生成构建目录。
 
-## 3. ���� Release ��ִ���ļ�
+## 3. 编译 Release 可执行文件
 
-1. ���½� Build Configuration �е� `Release`
-2. ��� Build������ͼ�꣩
-3. ����ɹ����ڹ���Ŀ¼���ҵ� `Silo.exe`
+1. 左下角 Build Configuration 切到 `Release`
+2. 点击 Build（锤子图标）
+3. 编译成功后，在构建目录中找到 `Silo.exe`
 
-Qt Creator �п�ͨ�� Projects ҳ��鿴���� Build Directory��
+Qt Creator 中可通过 Projects 页面查看具体 Build Directory。
 
-## 4. �� windeployqt �ռ����п⣨�ؼ����裩
+## 4. 用 windeployqt 收集运行库（关键步骤）
 
-`Silo.exe` ���ܵ������͸����ˣ�������� Qt �����⡣
+`Silo.exe` 不能单独发送给别人，必须带上 Qt 依赖库。
 
-������
-1. �򿪡�x64 Native Tools Command Prompt for VS 2022��
-2. ���� `Silo.exe` ����Ŀ¼
-3. ִ�������·���滻Ϊ�㱾�� Qt ��װ·������
+方法：
+1. 打开“x64 Native Tools Command Prompt for VS 2022”
+2. 进入 `Silo.exe` 所在目录
+3. 执行命令（将路径替换为你本机 Qt 安装路径）：
 
 ```bat
 C:\Qt\6.8.0\msvc2022_64\bin\windeployqt.exe --release --compiler-runtime Silo.exe
 ```
 
-ִ�к󣬵�ǰĿ¼����֣�
+执行后，当前目录会出现：
 - `Qt6Core.dll` / `Qt6Gui.dll` / `Qt6Widgets.dll`
 - `platforms\qwindows.dll`
-- �Լ��������Ŀ¼
+- 以及其他插件目录
 
-����һ�����Ѿ��õ��ɷַ��ġ���ɫ�桱Ŀ¼��
+到这一步就已经得到可分发的“绿色版”目录。
 
-## 5. ������ɫ����֤��ǿ�ҽ��飩
+## 5. 先做绿色版验证（强烈建议）
 
-1. �½�һ���ɾ�Ŀ¼������ `D:\dist\Silo`
-2. �� `Silo.exe` �� windeployqt ���ɵ������ļ����ƽ�ȥ
-3. �ڱ���ֱ������һ�Σ�ȷ�ϳ����������
-4. �������һ̨δ��װ Qt �Ļ�������
+1. 新建一个干净目录，例如 `D:\dist\Silo`
+2. 把 `Silo.exe` 和 windeployqt 生成的所有文件复制进去
+3. 在本机直接运行一次，确认程序可以启动
+4. 最好在另一台未安装 Qt 的机器测试
 
-�����ɫ����ã�������װ����
+如果绿色版可用，再做安装包。
 
-## 6. ʹ�� Inno Setup ���ɰ�װ��
+## 6. 使用 Inno Setup 生成安装包
 
-### 6.1 �½��ű�
+### 6.1 新建脚本
 
-�� Inno Setup���½�һ�� `.iss` �ű���ʾ����
+打开 Inno Setup，新建一个 `.iss` 脚本，示例：
 
 ```iss
 #define MyAppName "Silo"
@@ -95,7 +95,7 @@ WizardStyle=modern
 Name: "chinesesimp"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "���������ݷ�ʽ"; GroupDescription: "��������:"; Flags: unchecked
+Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务:"; Flags: unchecked
 
 [Files]
 Source: "D:\dist\Silo\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -105,42 +105,42 @@ Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "���� {#MyAppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "运行 {#MyAppName}"; Flags: nowait postinstall skipifsilent
 ```
 
-ע���޸ģ�
-- `Source` ·���ĳ������ɫ��Ŀ¼
-- `AppPublisher` �ĳ����Լ�������
+注意修改：
+- `Source` 路径改成你的绿色版目录
+- `AppPublisher` 改成你自己的名称
 
-### 6.2 ���밲װ��
+### 6.2 编译安装包
 
-1. �� Inno Setup �е�� Build -> Compile
-2. ������ɺ�õ� `Silo-Setup.exe`
+1. 在 Inno Setup 中点击 Build -> Compile
+2. 编译完成后得到 `Silo-Setup.exe`
 
-## 7. ���������Ų�
+## 7. 常见问题排查
 
-1. ����ʱ�������Ҳ��� Qt6Core.dll��
-- ԭ��û��ִ�� windeployqt �򿽱�������
-- �������ص��� 4 ������ִ�в���������Ŀ¼
+1. 运行时报错“找不到 Qt6Core.dll”
+- 原因：没有执行 windeployqt 或拷贝不完整
+- 处理：回到第 4 步重新执行并完整复制目录
 
-2. ˫�������޷�Ӧ
-- ԭ�����̳���������Ĭ������������
-- ���������ϵͳ���������Ƿ���ͼ��
+2. 双击程序无反应
+- 原因：托盘程序启动后默认隐藏主窗口
+- 处理：检查系统托盘区域是否有图标
 
-3. Qt Creator ����ʧ�ܣ�Kit �����ã�
-- ԭ��Qt �������׼��� VS ������ƥ��
-- ������ȷ�ϰ�װ�� `msvc2022_64` �汾 Qt �� VS2022 C++ ���
+3. Qt Creator 配置失败（Kit 不可用）
+- 原因：Qt 编译器套件和 VS 环境不匹配
+- 处理：确认安装了 `msvc2022_64` 版本 Qt 和 VS2022 C++ 组件
 
-4. ������ڱ�ĵ�������ʧ��
-- ԭ��ֻ������ exe��û�д� plugins Ŀ¼
-- ������������ɫ��Ŀ¼�����������
+4. 打包后在别的电脑运行失败
+- 原因：只拷贝了 exe，没有带 plugins 目录
+- 处理：整个绿色版目录必须完整打包
 
-## 8. �Ƽ���������
+## 8. 推荐发布流程
 
-1. Qt Creator ���� Release
-2. windeployqt �ռ�����
-3. ������ɫ��������
-4. Inno Setup ���ɰ�װ��
-5. �ٴο����֤��װ��
+1. Qt Creator 编译 Release
+2. windeployqt 收集依赖
+3. 先做绿色版跨机测试
+4. Inno Setup 生成安装包
+5. 再次跨机验证安装包
 
-��������̣�������ȶ������ɰ�װ�� Windows �汾��
+按这个流程，你可以稳定产出可安装的 Windows 版本。
