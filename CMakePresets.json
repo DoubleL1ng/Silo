@@ -1,0 +1,9 @@
+{
+  "version": 3,
+  "configurePresets": [{
+    "name": "windows-release", "displayName": "Windows x64 Release (Qt 6)",
+    "generator": "Ninja", "binaryDir": "${sourceDir}/build/release",
+    "cacheVariables": {"CMAKE_BUILD_TYPE": "Release", "CMAKE_PREFIX_PATH": "$env{QT_ROOT}"}
+  }],
+  "buildPresets": [{"name": "windows-release", "configurePreset": "windows-release"}]
+}

@@ -1,70 +1,76 @@
 #include "MainWindow.h"
 #include "AppSettings.h"
+#include "PopupMenuStyle.h"
 #include <QApplication>
-#include <QDebug>
+#include <QCryptographicHash>
 #include <QFont>
 #include <QIcon>
+#include <QImageReader>
 #include <QLocalServer>
 #include <QLocalSocket>
-
-namespace {
-constexpr auto kInstanceServerName = "Silo_single_instance";
-
-// 连接到已运行实例并发出唤起信号；连接失败说明没有实例在运行。
-bool notifyRunningInstance()
-{
-    QLocalSocket socket;
-    socket.connectToServer(QString::fromLatin1(kInstanceServerName));
-    if (!socket.waitForConnected(300)) {
-        return false;
-    }
-    socket.write("activate");
-    socket.waitForBytesWritten(300);
-    socket.disconnectFromServer();
-    return true;
-}
-} // namespace
-
+#include <QLockFile>
+#include <QMessageBox>
+#include <QStandardPaths>
+#include <QThread>
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+int runCoreChecks();
+int runUiChecks();
+int runFixChecks();
+int runExitCheck(QApplication &, bool);
+int runNativeCheck(QApplication &);
 int main(int argc, char *argv[])
 {
-    QApplication a(argc, argv);
-
-    QFont baseFont;
-    baseFont.setFamilies({QStringLiteral("Segoe UI Variable Text"),
-                          QStringLiteral("Microsoft YaHei UI"),
-                          QStringLiteral("Microsoft YaHei")});
-    baseFont.setPixelSize(14);
-    a.setFont(baseFont);
-
-    a.setOrganizationName(AppSettings::kOrganization);
-    a.setApplicationName(QStringLiteral("Silo"));
-    a.setApplicationDisplayName(QStringLiteral("\u4fa7\u5f71"));
-
-    if (notifyRunningInstance()) {
-        // 已有实例在运行：已通知其唤起主窗口，本进程退出。
-        return 0;
-    }
-
-    QLocalServer::removeServer(QString::fromLatin1(kInstanceServerName));
-    auto *instanceServer = new QLocalServer(&a);
-    if (!instanceServer->listen(QString::fromLatin1(kInstanceServerName))) {
-        qWarning() << "[SingleInstance] local server listen failed:"
-                   << instanceServer->errorString();
-    }
-
-    const QIcon appIcon(QStringLiteral(":/icons/silo_logo.ico"));
-    if (!appIcon.isNull()) {
-        a.setWindowIcon(appIcon);
-    }
-    a.setQuitOnLastWindowClosed(false);// 允许关闭主窗口后继续在系统托盘运行
-    MainWindow w;
-    QObject::connect(instanceServer, &QLocalServer::newConnection, &w, [instanceServer, &w]() {
-        QLocalSocket *client = instanceServer->nextPendingConnection();
-        if (client) {
-            client->deleteLater();
+    QApplication app(argc, argv);
+    app.setStyle(new PopupMenuStyle);
+    QImageReader::setAllocationLimit(256);
+    app.setOrganizationName(AppSettings::kOrganization); app.setApplicationName(AppSettings::kApplication);
+    app.setApplicationDisplayName(QStringLiteral("侧影")); app.setApplicationVersion(QStringLiteral(SILO_VERSION));
+    app.setQuitOnLastWindowClosed(false); app.setWindowIcon(QIcon(QStringLiteral(":/icons/silo_logo.ico")));
+    QFont font;
+    font.setFamilies({QStringLiteral("Microsoft YaHei UI"), QStringLiteral("Microsoft YaHei"), QStringLiteral("Segoe UI")});
+    font.setPixelSize(14);
+    font.setStyleStrategy(QFont::PreferAntialias);
+    app.setFont(font);
+    if (app.arguments().contains(QStringLiteral("--self-check"))) return runCoreChecks();
+    if (app.arguments().contains(QStringLiteral("--ui-check"))) return runUiChecks();
+    if (app.arguments().contains(QStringLiteral("--fix-check"))) return runFixChecks();
+    if (app.arguments().contains(QStringLiteral("--exit-check=tray"))) return runExitCheck(app, true);
+    if (app.arguments().contains(QStringLiteral("--exit-check=window"))) return runExitCheck(app, false);
+    if (app.arguments().contains(QStringLiteral("--native-check"))) return runNativeCheck(app);
+    QByteArray scope = qgetenv("USERPROFILE") + qgetenv("SILO_DATA_DIR");
+#ifdef Q_OS_WIN
+    DWORD session = 0; ProcessIdToSessionId(GetCurrentProcessId(), &session); scope += QByteArray::number(session);
+#endif
+    const QString name = "Silo_" + QString::fromLatin1(QCryptographicHash::hash(scope, QCryptographicHash::Sha256).toHex().left(24));
+    const QString lockDir = qEnvironmentVariableIsEmpty("SILO_DATA_DIR") ? QStandardPaths::writableLocation(QStandardPaths::TempLocation) : qEnvironmentVariable("SILO_DATA_DIR");
+    QDir().mkpath(lockDir);
+    QLockFile lock(QDir(lockDir).filePath(name + ".lock"));
+    lock.setStaleLockTime(0);
+    if (!lock.tryLock()) {
+        if (lock.error() != QLockFile::LockFailedError) {
+            QMessageBox::critical(nullptr, QStringLiteral("无法启动侧影"), QStringLiteral("无法访问临时文件夹，请检查文件夹权限后重试。")); return 1;
         }
-        w.activateFromSecondInstance();
+        for (int attempt = 0; attempt < 10; ++attempt) {
+            QLocalSocket socket; socket.connectToServer(name);
+            if (socket.waitForConnected(150)) { socket.write("activate"); socket.waitForBytesWritten(200); return 0; }
+            QThread::msleep(100);
+        }
+        QMessageBox::warning(nullptr, QStringLiteral("侧影正在运行"), QStringLiteral("暂时无法显示窗口，请稍后点击任务栏右下角的侧影图标。")); return 1;
+    }
+    QLocalServer server; server.setSocketOptions(QLocalServer::UserAccessOption);
+    // Only the lock owner may remove a stale endpoint.
+    QLocalServer::removeServer(name);
+    if (!server.listen(name)) { QMessageBox::critical(nullptr, QStringLiteral("无法启动侧影"), QStringLiteral("无法完成启动，请稍后重试。\n%1").arg(server.errorString())); return 1; }
+    MainWindow window;
+    QObject::connect(&server, &QLocalServer::newConnection, &window, [&] {
+        while (auto *socket = server.nextPendingConnection()) {
+            QObject::connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+            socket->disconnectFromServer(); socket->deleteLater(); window.activateFromSecondInstance();
+        }
     });
-    w.show(); // 启动时显示主窗口，用户可以选择将其靠边隐藏
-    return a.exec();
+    window.show();
+    window.activateFromSecondInstance();
+    return app.exec();
 }

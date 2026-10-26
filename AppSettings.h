@@ -37,7 +37,7 @@ inline constexpr int kDockTriggerWidth = 6;
 inline constexpr int kDockTriggerHeight = 84;
 inline constexpr int kSidebarRightMargin = 20;
 inline constexpr int kDefaultDockStripWidth = 6;
-inline constexpr int kDefaultDockStripHeight = 84;
+inline constexpr int kDefaultDockStripHeight = 64;
 inline constexpr int kDefaultDockStripBorderRadius = 3;
 inline constexpr bool kDefaultDockStripAllowDrag = true;
 inline constexpr int kDefaultDockStripTop = -1;
@@ -48,10 +48,10 @@ inline constexpr int kMaxDockStripHeight = 140;
 inline constexpr int kMinDockStripBorderRadius = 0;
 inline constexpr int kMaxDockStripBorderRadius = 10;
 inline const QString kAutoDockDelayMs = QStringLiteral("dock/autoHideDelayMs");
-inline constexpr int kDefaultAutoDockDelayMs = 500;
+inline constexpr int kDefaultAutoDockDelayMs = 650;
 inline constexpr int kMinAutoDockDelayMs = 0;
 inline constexpr int kMaxAutoDockDelayMs = 5000;
-inline const QString kDefaultThemeMode = QStringLiteral("dark");
+inline const QString kDefaultThemeMode = QStringLiteral("system");
 inline constexpr int kSidebarAnimationDurationMs = 180;
 inline constexpr int kEdgeCheckIntervalMs = 280;
 inline constexpr int kSidebarExpandDebounceMs = 250;
@@ -60,6 +60,8 @@ inline constexpr int kPreCaptureDelayMs = 60;
 
 inline QSettings createSettings()
 {
+    const QString isolated = qEnvironmentVariable("SILO_DATA_DIR");
+    if (!isolated.isEmpty()) return QSettings(QDir(isolated).filePath("settings.ini"), QSettings::IniFormat);
     return QSettings(kOrganization, kApplication);
 }
 
@@ -111,26 +113,32 @@ struct ThemePalette {
     QString cardHover;
     QString scrollThumb;
     QString scrollThumbHover;
+    QString selected;
+    QString error;
+    QString warning;
+    QString success;
 };
 
 inline ThemePalette getDarkThemePalette()
 {
     // Windows 11 深色 Fluent 令牌
     return {
-        QStringLiteral("#202020"),   // background（面板底色）
-        QStringLiteral("#2D2D2D"),   // secondaryBackground（卡片/输入框）
-        QStringLiteral("#FFFFFF"),   // text
-        QStringLiteral("#A6A6A6"),   // secondaryText
-        QStringLiteral("#2D2D2D"),   // buttonBackground
-        QStringLiteral("#333333"),   // buttonHover
-        QStringLiteral("#282828"),   // buttonPressed
-        QStringLiteral("#393939"),   // border
-        QStringLiteral("#4CC2FF"),   // accent
-        QStringLiteral("#63CAFF"),   // accentHover
-        QStringLiteral("#0A0A0A"),   // accentText
-        QStringLiteral("#353535"),   // cardHover
-        QStringLiteral("#59FFFFFF"), // scrollThumb
-        QStringLiteral("#8CFFFFFF")  // scrollThumbHover
+        QStringLiteral("#1C1E23"),   // background（面板底色）
+        QStringLiteral("#25282E"),   // secondaryBackground（卡片/输入框）
+        QStringLiteral("#EFF1F5"),   // text
+        QStringLiteral("#AEB5C1"),   // secondaryText
+        QStringLiteral("#2B2E35"),   // buttonBackground
+        QStringLiteral("#343840"),   // buttonHover
+        QStringLiteral("#30353E"),   // buttonPressed
+        QStringLiteral("#3B4049"),   // border
+        QStringLiteral("#91B8FF"),   // accent
+        QStringLiteral("#AAC9FF"),   // accentHover
+        QStringLiteral("#14243E"),   // accentText
+        QStringLiteral("#2E333C"),   // cardHover
+        QStringLiteral("#596373"), // scrollThumb
+        QStringLiteral("#7B8799"), // scrollThumbHover
+        QStringLiteral("#2C384D"), QStringLiteral("#FFB4AB"),
+        QStringLiteral("#FFD479"), QStringLiteral("#86D6A0")
     };
 }
 
@@ -138,20 +146,22 @@ inline ThemePalette getLightThemePalette()
 {
     // Windows 11 浅色 Fluent 令牌
     return {
-        QStringLiteral("#F5F6F8"),   // background（面板底色）
+        QStringLiteral("#F6F7F9"),   // background（面板底色）
         QStringLiteral("#FFFFFF"),   // secondaryBackground（卡片/输入框）
-        QStringLiteral("#1A1A1A"),   // text
-        QStringLiteral("#666666"),   // secondaryText
-        QStringLiteral("#FBFBFB"),   // buttonBackground
-        QStringLiteral("#F2F2F2"),   // buttonHover
-        QStringLiteral("#E5E5E5"),   // buttonPressed
-        QStringLiteral("#DEDEDE"),   // border
-        QStringLiteral("#005FB8"),   // accent
-        QStringLiteral("#1A6CC4"),   // accentHover
+        QStringLiteral("#242831"),   // text
+        QStringLiteral("#626B79"),   // secondaryText
+        QStringLiteral("#FFFFFF"),   // buttonBackground
+        QStringLiteral("#F1F3F6"),   // buttonHover
+        QStringLiteral("#E9EDF3"),   // buttonPressed
+        QStringLiteral("#E3E6EC"),   // border
+        QStringLiteral("#3067D6"),   // accent
+        QStringLiteral("#2458C0"),   // accentHover
         QStringLiteral("#FFFFFF"),   // accentText
-        QStringLiteral("#F0F0F0"),   // cardHover
-        QStringLiteral("#66000000"), // scrollThumb
-        QStringLiteral("#99000000")  // scrollThumbHover
+        QStringLiteral("#F5F7FB"),   // cardHover
+        QStringLiteral("#C4CAD4"), // scrollThumb
+        QStringLiteral("#9BA8BA"), // scrollThumbHover
+        QStringLiteral("#EEF3FC"), QStringLiteral("#B42318"),
+        QStringLiteral("#8A5700"), QStringLiteral("#196B36")
     };
 }
 } // namespace AppSettings

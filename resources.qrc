@@ -7,7 +7,9 @@
         <file alias="theme_dark.svg">icons/theme_dark.svg</file>
         <file alias="pin.svg">icons/pin.svg</file>
         <file alias="settings.svg">icons/settings.svg</file>
+        <file alias="search.svg">icons/search.svg</file>
         <file alias="shutdown.svg">icons/shutdown.svg</file>
         <file alias="check_white.svg">icons/check_white.svg</file>
+        <file alias="chevron_down.svg">icons/chevron_down.svg</file>
     </qresource>
 </RCC>

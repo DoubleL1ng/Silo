@@ -1,54 +1,58 @@
 #pragma once
-
 #include <QDialog>
-#include <QKeySequence>
-
-class QCheckBox;
+#include <QVariantMap>
+#include <functional>
+#include <QTimer>
 class QComboBox;
 class QKeySequenceEdit;
 class QLineEdit;
+class QLabel;
+class QListWidget;
 class QPushButton;
 class QSpinBox;
-
-class SettingsDialog : public QDialog
-{
+class QCheckBox;
+class QStackedWidget;
+class SettingsDialog : public QDialog {
     Q_OBJECT
 public:
     explicit SettingsDialog(QWidget *parent = nullptr);
-
-    QKeySequence captureHotkey() const;
-    QString savePath() const;
-    QString saveFormat() const;
-    bool hideSidebar() const;
-    bool directToHistory() const;
-    int historyMaxItems() const;
-    bool shouldClearHistory() const;
-    bool autoStartEnabled() const;
-    int dockStripWidth() const;
-    int dockStripHeight() const;
-    int dockStripBorderRadius() const;
-    int autoDockDelayMs() const;
-
+    std::function<QString(const QString &, const QString &)> applyHotkeys;
+    std::function<QString()> hotkeyStatus;
+    void showPage(int page);
+    void externalTheme(const QString &mode);
+    void refreshImmediateState();
+    bool hasDraft() const;
+    bool apply();
+signals:
+    void settingsUpdated();
+    void clearHistoryRequested();
+    void pauseRequested();
+    void exitRequested();
+    void appearancePreview(const QString &mode, int width);
 protected:
     void accept() override;
-
+    void reject() override;
+    void closeEvent(QCloseEvent *event) override;
 private:
-    void buildUi();
-    void loadCurrentSettings();
-    void applyTheme();
-
-    QKeySequenceEdit *hotkeyEdit = nullptr;
-    QLineEdit *savePathEdit = nullptr;
-    QComboBox *saveFormatCombo = nullptr;
-    QCheckBox *hideSidebarCheck = nullptr;
-    QCheckBox *directToHistoryCheck = nullptr;
-    QComboBox *historyLimitCombo = nullptr;
-    QPushButton *clearHistoryButton = nullptr;
-    QCheckBox *autoStartCheck = nullptr;
-    QSpinBox *dockStripWidthSpin = nullptr;
-    QSpinBox *dockStripHeightSpin = nullptr;
-    QSpinBox *dockStripRadiusSpin = nullptr;
-    QSpinBox *autoDockDelaySpin = nullptr;
-
-    bool clearHistoryRequested = false;
+    friend int runUiChecks();
+    friend int runFixChecks();
+    QVariantMap baseline;
+    QListWidget *navigation;
+    QStackedWidget *pages;
+    QPushButton *applyButton;
+    QKeySequenceEdit *captureKey, *panelKey;
+    QComboBox *mode, *format, *retention, *theme, *dockSide;
+    QLineEdit *directory;
+    QSpinBox *limit, *width, *stripWidth, *stripHeight, *stripRadius, *autoHideDelay;
+    QCheckBox *autostart, *direct, *quick, *autoHide, *allowDrag;
+    QLabel *error, *pauseState, *themeExample, *hotkeySummary;
+    QPushButton *pauseButton;
+    QTimer previewTimer;
+    void preview();
+    void updateExample();
+    QVariantMap draft() const;
+    void load();
+    void updateDirty();
+    void rollbackPreview();
+    void setError(const QString &message);
 };
