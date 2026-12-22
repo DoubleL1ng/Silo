@@ -17,6 +17,9 @@ class SettingsDialog : public QDialog {
 public:
     explicit SettingsDialog(QWidget *parent = nullptr);
     std::function<QString(const QString &, const QString &)> applyHotkeys;
+    // The extended callback reserves new shortcuts; finalize only after saving.
+    std::function<QString(const QString &, const QString &, const QString &)> applyAllHotkeys;
+    std::function<void(bool commit)> finishHotkeyUpdate;
     std::function<QString()> hotkeyStatus;
     void showPage(int page);
     void externalTheme(const QString &mode);
@@ -40,7 +43,7 @@ private:
     QListWidget *navigation;
     QStackedWidget *pages;
     QPushButton *applyButton;
-    QKeySequenceEdit *captureKey, *panelKey;
+    QKeySequenceEdit *captureKey, *panelKey, *applicationsKey;
     QComboBox *mode, *format, *retention, *theme, *dockSide;
     QLineEdit *directory;
     QSpinBox *limit, *width, *stripWidth, *stripHeight, *stripRadius, *autoHideDelay;

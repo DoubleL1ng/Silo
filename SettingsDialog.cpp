@@ -22,16 +22,61 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QPainter>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QSlider>
+#include <QStyledItemDelegate>
 #include <QToolButton>
 #include <QVBoxLayout>
 
 static const QString runRegistry = QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+
+namespace {
+class SettingsNavDelegate final : public QStyledItemDelegate {
+public:
+    explicit SettingsNavDelegate(QObject *parent) : QStyledItemDelegate(parent) {}
+    AppSettings::ThemePalette colors = AppSettings::getLightThemePalette();
+    bool dark = false;
+    QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override { return QSize(136, 38); }
+    void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
+        const bool selected = option.state.testFlag(QStyle::State_Selected);
+        const bool hover = option.state.testFlag(QStyle::State_MouseOver);
+        const QRect rect = option.rect.adjusted(2, 2, -2, -2);
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing);
+        if (selected) {
+            p->setPen(Qt::NoPen);
+            p->setBrush(QColor(colors.buttonPressed));
+            p->drawRoundedRect(rect, 7, 7);
+            p->setBrush(QColor(colors.accent));
+            p->drawRoundedRect(QRectF(rect.left() + 1, rect.center().y() - 8, 3, 16), 1.5, 1.5);
+        } else if (hover) {
+            p->setPen(Qt::NoPen);
+            p->setBrush(QColor(colors.cardHover));
+            p->drawRoundedRect(rect, 7, 7);
+        }
+        static const QStringList kIcons{"settings", "region", "clock", "theme", "info"};
+        const int row = index.row();
+        QString iconName = (row >= 0 && row < kIcons.size()) ? kIcons[row] : QStringLiteral("settings");
+        if (iconName == QLatin1String("theme")) iconName = dark ? QStringLiteral("theme_light") : QStringLiteral("theme_dark");
+        const qreal dpr = p->device() ? p->device()->devicePixelRatioF() : 1.0;
+        const QString iconColor = selected ? colors.accent : colors.secondaryText;
+        const QIcon icon = tintedIcon(iconName, iconColor, dpr, 16);
+        icon.paint(p, QRect(rect.left() + 12, rect.center().y() - 8, 16, 16));
+        QFont font = option.font;
+        font.setPixelSize(14);
+        font.setWeight(QFont::Normal);
+        p->setFont(font);
+        p->setPen(QColor(colors.text));
+        p->drawText(rect.adjusted(36, 0, -8, 0), Qt::AlignVCenter | Qt::AlignLeft, index.data(Qt::DisplayRole).toString());
+        p->restore();
+    }
+};
+}
 
 SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 {
@@ -52,12 +97,15 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
     rail->addWidget(navTitle);
     navigation = new QListWidget(this);
     navigation->setObjectName("settingsNavigation");
-    navigation->setFixedWidth(144);
+    navigation->setMouseTracking(true);
+    navigation->setFixedWidth(148);
     navigation->setFrameShape(QFrame::NoFrame);
     navigation->setSpacing(2);
     navigation->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto *navDelegate = new SettingsNavDelegate(navigation);
+    navigation->setItemDelegate(navDelegate);
     navigation->addItems({QStringLiteral("常规"), QStringLiteral("截图"), QStringLiteral("历史"), QStringLiteral("外观"), QStringLiteral("关于")});
-    for (int i = 0; i < navigation->count(); ++i) navigation->item(i)->setSizeHint(QSize(132, 40));
+    for (int i = 0; i < navigation->count(); ++i) navigation->item(i)->setSizeHint(QSize(136, 38));
     rail->addWidget(navigation, 1);
     main->addLayout(rail);
     pages = new QStackedWidget(this);
@@ -134,6 +182,12 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
             line->addWidget(control, 0, Qt::AlignVCenter);
         }
         item->setMinimumHeight(description.isEmpty() ? 54 : 66);
+        if (rows->count() > 0) {
+            auto *sep = new QFrame(rows->parentWidget());
+            sep->setObjectName("settingsSeparator");
+            sep->setFrameShape(QFrame::HLine);
+            rows->addWidget(sep);
+        }
         rows->addWidget(item);
     };
     auto hint = [&](QVBoxLayout *body, const QString &text) {
@@ -202,6 +256,9 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
     row(startup, QStringLiteral("开机启动"), autostart);
     panelKey = keyEdit();
     row(startup, QStringLiteral("打开历史记录"), panelKey);
+    applicationsKey = keyEdit(); applicationsKey->setClearButtonEnabled(true);
+    if (auto *editor = applicationsKey->findChild<QLineEdit *>()) editor->setPlaceholderText(QStringLiteral("未设置"));
+    row(startup, QStringLiteral("打开应用"), applicationsKey, QStringLiteral("可选，清空后关闭这个快捷键。"));
     hotkeySummary = hint(general, {});
     hotkeySummary->setObjectName("hotkeySummary");
     hotkeySummary->hide();
@@ -382,7 +439,7 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
     for (auto *field : findChildren<QSpinBox *>()) connect(field, &QSpinBox::valueChanged, this, &SettingsDialog::updateDirty);
     for (auto *field : findChildren<QCheckBox *>()) connect(field, &QCheckBox::toggled, this, &SettingsDialog::updateDirty);
     connect(directory, &QLineEdit::textChanged, this, &SettingsDialog::updateDirty);
-    for (auto *field : {captureKey, panelKey}) connect(field, &QKeySequenceEdit::keySequenceChanged, this, &SettingsDialog::updateDirty);
+    for (auto *field : {captureKey, panelKey, applicationsKey}) connect(field, &QKeySequenceEdit::keySequenceChanged, this, &SettingsDialog::updateDirty);
     previewTimer.setSingleShot(true);
     previewTimer.setInterval(80);
     connect(&previewTimer, &QTimer::timeout, this, &SettingsDialog::preview);
@@ -403,15 +460,22 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
 }
 void SettingsDialog::updateExample() {
     const auto colors = ThemeManager::paletteForMode(theme->currentData().toString());
+    if (auto *navDelegate = dynamic_cast<SettingsNavDelegate *>(navigation->itemDelegate())) {
+        navDelegate->colors = colors;
+        navDelegate->dark = QColor(colors.background).lightnessF() < 0.5;
+        navigation->viewport()->update();
+    }
     themeExample->setStyleSheet(QStringLiteral("background:%1; color:%2; border:1px solid %3; border-radius:8px; padding:12px;").arg(colors.secondaryBackground, colors.text, colors.border));
     if (auto *quit = findChild<QPushButton *>("exitApplication")) quit->setIcon(tintedIcon("shutdown", colors.text, devicePixelRatioF()));
+    ThemeManager::applyNativeFrame(this, colors);
 }
 void SettingsDialog::preview() {
     previewTimer.stop(); updateExample(); emit appearancePreview(theme->currentData().toString(), width->value());
 }
 QVariantMap SettingsDialog::draft() const {
     return {{AppSettings::kCaptureHotkey, captureKey->keySequence().toString(QKeySequence::PortableText)},
-        {"shortcuts/panel", panelKey->keySequence().toString(QKeySequence::PortableText)}, {"history/mode", mode->currentData()},
+        {"shortcuts/panel", panelKey->keySequence().toString(QKeySequence::PortableText)},
+        {AppSettings::kApplicationsHotkey, applicationsKey->keySequence().toString(QKeySequence::PortableText)}, {"history/mode", mode->currentData()},
         {AppSettings::kSavePath, directory->text()}, {AppSettings::kSaveFormat, format->currentText()},
         {AppSettings::kCaptureDirectToHistory, direct->isChecked()}, {"capture/quickSelection", quick->isChecked()},
         {AppSettings::kHistoryMaxItems, limit->value()}, {"history/retentionDays", retention->currentData()},
@@ -424,6 +488,7 @@ void SettingsDialog::load() {
     const auto settings = AppSettings::createSettings();
     captureKey->setKeySequence(QKeySequence(settings.value(AppSettings::kCaptureHotkey, AppSettings::kDefaultCaptureHotkey).toString()));
     panelKey->setKeySequence(QKeySequence(settings.value("shortcuts/panel", "Ctrl+Shift+V").toString()));
+    applicationsKey->setKeySequence(QKeySequence(settings.value(AppSettings::kApplicationsHotkey).toString()));
     mode->setCurrentIndex(qMax(0, mode->findData(settings.value("history/mode", "persistent"))));
     directory->setText(settings.value(AppSettings::kSavePath, AppSettings::defaultSavePath()).toString());
     format->setCurrentText(settings.value(AppSettings::kSaveFormat, "PNG").toString());
@@ -465,14 +530,33 @@ void SettingsDialog::externalTheme(const QString &value) {
 bool SettingsDialog::apply() {
     if (!hasDraft()) return true;
     auto values = draft();
-    const auto capture = captureKey->keySequence(); const auto panel = panelKey->keySequence();
-    if (capture.count() != 1 || panel.count() != 1 || capture == panel) { setError(QStringLiteral("请分别设置截图和打开历史记录的快捷键，两者不能相同。")); showPage(0); panelKey->setFocus(); return false; }
+    const auto capture = captureKey->keySequence(); const auto panel = panelKey->keySequence(); const auto applications = applicationsKey->keySequence();
+    if (capture.count() != 1) { setError(QStringLiteral("请设置一组区域截图快捷键。")); showPage(1); captureKey->setFocus(); return false; }
+    if (panel.count() != 1) { setError(QStringLiteral("请设置一组打开历史记录的快捷键。")); showPage(0); panelKey->setFocus(); return false; }
+    if (!applications.isEmpty() && applications.count() != 1) { setError(QStringLiteral("应用快捷键请只设置一组，也可以留空。")); showPage(0); applicationsKey->setFocus(); return false; }
+    if (capture == panel || (!applications.isEmpty() && (applications == capture || applications == panel))) {
+        setError(QStringLiteral("截图、历史和应用的快捷键不能相同。")); showPage(0);
+        if (!applications.isEmpty() && (applications == capture || applications == panel)) applicationsKey->setFocus(); else panelKey->setFocus();
+        return false;
+    }
     const QString normalizedPath = AppSettings::normalizeSavePath(directory->text());
     if (!QDir(normalizedPath).exists() && !QDir().mkpath(normalizedPath)) { setError(QStringLiteral("无法使用这个文件夹，请选择其他保存位置。")); showPage(1); directory->setFocus(); return false; }
-    if (applyHotkeys && (values[AppSettings::kCaptureHotkey] != baseline[AppSettings::kCaptureHotkey]
-        || values["shortcuts/panel"] != baseline["shortcuts/panel"])) {
-        const auto failure = applyHotkeys(values[AppSettings::kCaptureHotkey].toString(), values["shortcuts/panel"].toString());
-        if (!failure.isEmpty()) { setError(failure); showPage(0); panelKey->setFocus(); return false; }
+    const bool hotkeysChanged = values[AppSettings::kCaptureHotkey] != baseline[AppSettings::kCaptureHotkey]
+        || values["shortcuts/panel"] != baseline["shortcuts/panel"]
+        || values[AppSettings::kApplicationsHotkey] != baseline[AppSettings::kApplicationsHotkey];
+    bool extendedHotkeys = false, legacyHotkeys = false;
+    if (hotkeysChanged && (applyAllHotkeys || applyHotkeys)) {
+        QString failure;
+        if (applyAllHotkeys) {
+            failure = applyAllHotkeys(values[AppSettings::kCaptureHotkey].toString(), values["shortcuts/panel"].toString(), values[AppSettings::kApplicationsHotkey].toString());
+            extendedHotkeys = failure.isEmpty();
+        } else if (values[AppSettings::kApplicationsHotkey] != baseline[AppSettings::kApplicationsHotkey]) {
+            failure = QStringLiteral("暂时无法更改应用快捷键，请重新打开设置。");
+        } else {
+            failure = applyHotkeys(values[AppSettings::kCaptureHotkey].toString(), values["shortcuts/panel"].toString());
+            legacyHotkeys = failure.isEmpty();
+        }
+        if (!failure.isEmpty()) { setError(failure); showPage(0); applicationsKey->setFocus(); return false; }
     }
     auto settings = AppSettings::createSettings();
     QVariantMap oldValues;
@@ -481,9 +565,12 @@ bool SettingsDialog::apply() {
     if (settings.status() != QSettings::NoError) {
         for (auto it = oldValues.cbegin(); it != oldValues.cend(); ++it) { if (it.value().isValid()) settings.setValue(it.key(), it.value()); else settings.remove(it.key()); }
         settings.sync();
-        if (applyHotkeys) applyHotkeys(baseline[AppSettings::kCaptureHotkey].toString(), baseline["shortcuts/panel"].toString());
+        if (extendedHotkeys && finishHotkeyUpdate) finishHotkeyUpdate(false);
+        else if (extendedHotkeys) applyAllHotkeys(baseline[AppSettings::kCaptureHotkey].toString(), baseline["shortcuts/panel"].toString(), baseline[AppSettings::kApplicationsHotkey].toString());
+        else if (legacyHotkeys) applyHotkeys(baseline[AppSettings::kCaptureHotkey].toString(), baseline["shortcuts/panel"].toString());
         setError(QStringLiteral("设置没有保存成功。修改的内容还在，请稍后重试。")); return false;
     }
+    if (extendedHotkeys && finishHotkeyUpdate) finishHotkeyUpdate(true);
 #ifdef Q_OS_WIN
     if (autostart->isChecked() != baseline["autostart"].toBool() && qEnvironmentVariableIsEmpty("SILO_DATA_DIR")) {
         QSettings boot(runRegistry, QSettings::NativeFormat);

@@ -4,6 +4,8 @@
 #include <QObject>
 #include <QPointer>
 #include <QSystemTrayIcon>
+#include <QSet>
+#include <optional>
 class QAction;
 class CaptureTool;
 class QMenu;
@@ -27,6 +29,8 @@ public:
     QString effectivePanelKey() const { return panelId ? panelSequence : QString(); }
 signals:
     void trayLeftClicked();
+    void historyRequested();
+    void applicationsRequested();
     void settingsUpdated();
     void clearHistoryRequested();
     void pauseRequested();
@@ -36,15 +40,23 @@ signals:
 private:
     QSystemTrayIcon *trayIcon;
     QMenu *trayMenu;
-    QAction *pauseAction, *panelAction, *regionAction;
+    QAction *pauseAction, *panelAction, *applicationsAction, *regionAction;
     QList<QAction *> themeActions;
     QPointer<SettingsDialog> settingsDialog;
     CaptureTool *captureTool = nullptr;
-    int captureId = 0, panelId = 0;
+    int captureId = 0, panelId = 0, applicationsId = 0;
     int nextId = 1100;
-    QString captureSequence, panelSequence;
+    QString captureSequence, panelSequence, applicationsSequence;
+    struct HotkeyUpdate {
+        QString capture, panel, applications;
+        int captureId = 0, panelId = 0, applicationsId = 0;
+        QSet<int> acquired;
+    };
+    std::optional<HotkeyUpdate> preparedHotkeys;
     QString registrationError;
     QString applyHotkeys(const QString &capture, const QString &panel);
+    QString prepareHotkeys(const QString &capture, const QString &panel, const QString &applications);
+    void finishHotkeyUpdate(bool commit);
     bool registerKey(const QKeySequence &sequence, int id);
     void unregisterKey(int id);
 };

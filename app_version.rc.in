@@ -11,7 +11,7 @@ BEGIN
  BEGIN
   BLOCK "040904b0"
   BEGIN
-   VALUE "FileDescription", "Silo Screenshot and Clipboard History\0"
+   VALUE "FileDescription", "Silo - Clipboard, Screenshots and App Launcher\0"
    VALUE "FileVersion", "@PROJECT_VERSION@\0"
    VALUE "ProductName", "Silo\0"
    VALUE "ProductVersion", "@PROJECT_VERSION@\0"

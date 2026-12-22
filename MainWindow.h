@@ -1,6 +1,7 @@
 #pragma once
 #include "HistoryEntry.h"
 #include <QCache>
+#include <QHash>
 #include <QMainWindow>
 #include <QPointer>
 #include <QTimer>
@@ -16,11 +17,17 @@ class QListView;
 class QLineEdit;
 class QComboBox;
 class QCheckBox;
+class QFrame;
+class QAction;
+class QButtonGroup;
 class QToolButton;
 class QLabel;
 class QPushButton;
 class QPropertyAnimation;
 class DockStrip;
+class LauncherPage;
+class SidebarEmptyState;
+class QStackedWidget;
 class MainWindow : public QMainWindow {
     Q_OBJECT
     Q_PROPERTY(qreal revealProgress READ revealProgress WRITE setRevealProgress)
@@ -48,17 +55,34 @@ private:
     HistoryItemDelegate *delegate;
     HistoryDetail *detail;
     QListView *list;
-    QWidget *panel, *searchArea;
+    QWidget *panel, *searchArea, *historyPage;
+    QStackedWidget *pages;
+    LauncherPage *launcher;
+    QToolButton *clipboardTab, *applicationsTab;
+    enum class SidebarPage { Clipboard, Applications };
+    SidebarPage currentPage = SidebarPage::Clipboard;
+    bool historyUndoAvailable = false;
+    bool historyLayoutPending = false;
+    quint64 interactionEpoch = 0;
+    QHash<QString, quint64> launchInteractions;
     QLineEdit *search;
+    QAction *searchLeadingAction = nullptr, *searchClearAction = nullptr;
     QComboBox *type;
     QCheckBox *onlyFavorites;
+    QButtonGroup *typeChipGroup = nullptr;
+    QPushButton *favChip = nullptr;
+    QFrame *onboardingBanner = nullptr;
+    QLabel *onboardingIcon = nullptr;
+    QToolButton *onboardingClose = nullptr;
     QToolButton *pin;
     QToolButton *github, *themeButton, *settingsButton, *exitButton, *searchButton;
     DockStrip *dockStrip;
-    QLabel *empty, *status, *feedback, *resultCount, *motionLayer;
-    QPushButton *clearFilter, *retry, *resume, *undo;
+    SidebarEmptyState *empty;
+    QWidget *footer;
+    QLabel *logo, *status, *feedback, *resultCount, *motionLayer;
+    QPushButton *region, *full, *retry, *resume, *undo, *sessionMode;
     QTimer saveTimer, searchTimer, hoverTimer, hideTimer, feedbackTimer, pendingNoticeTimer;
-    QPropertyAnimation *animation;
+    QPropertyAnimation *animation = nullptr;
     bool docked = false, pinned = false, keyboardSession = false, dragging = false;
     bool capturing = false, exiting = false, loading = true;
     bool notifiedFailure = false;
@@ -85,6 +109,10 @@ private:
     int selectedRow = -1;
     quint64 imageRequest = 1000000;
     void setupUi();
+    void selectPage(SidebarPage page, bool focus = true);
+    void focusCurrentPage();
+    void captureHistoryViewport();
+    void restoreHistoryViewport();
     void refreshSettings();
     void previewAppearance(const QString &mode, int width);
     void refreshState();
@@ -93,6 +121,7 @@ private:
     void showPanel(bool keyboard = false);
     void dockPanel(bool animated = true);
     bool holdOpen() const;
+    bool hasTransientWindow() const;
     void considerHide();
     QRect workArea() const;
     QRect expandedRect() const;

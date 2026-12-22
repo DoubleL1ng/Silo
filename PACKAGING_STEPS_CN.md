@@ -1,6 +1,6 @@
 # Silo 本地构建与打包
 
-当前版本由 `CMakeLists.txt` 的 `project(Silo VERSION ...)` 唯一维护；应用关于页与 Windows 文件版本信息从同一来源生成。当前工作版本为 2.1.0，不代表已经发布。
+版本号由 `CMakeLists.txt` 的 `project(Silo VERSION ...)` 维护。应用关于页和 Windows 文件属性使用同一版本号。
 
 ## 本地构建
 
@@ -19,18 +19,18 @@ cmake --build --preset windows-release --parallel 4
 "%QT_ROOT%\bin\windeployqt.exe" --release --no-translations build\release\Silo.exe
 ```
 
-本轮专用目录为 `build/release-2.1`；不要删除旧构建目录，也不要替用户结束正在运行的 Silo。若输出文件被占用，换一个构建目录，或由用户自行关闭对应实例。
+发布时使用独立的空目录收集运行文件。若构建输出正在使用，可指定其他构建目录。
 
 ## 分发前
 
 保留 `windeployqt` 生成的 Qt 库、平台插件、图像格式插件、SVG 和所需运行库，不要只复制一个 exe。Qt 6.10 不支持 Windows 7；框架 Windows 基线为 Windows 10 1809+ / Windows 11。正式分发前仍应在目标 Windows 设备进行原生界面与运行依赖走查。
 
-目标设备缺少 MSVC 运行库时，可使用输出目录中的 `vc_redist.x64.exe` 安装所需运行库；本轮未自动运行安装程序。
+2.3.0 发布包使用与构建工具集配套的 x64 MSVC 运行库 DLL，与程序放在同一目录。
 
-可以压缩完整输出目录，文件名使用 CMake 中的实际版本，例如 `Silo_2.1.0_windows_x64.zip`。此步骤不需要修改用户历史目录，也不将开发时的合成检查数据、日志或临时文件纳入分发。
+将包含程序、运行库与 Qt 插件的 `Silo` 文件夹压缩为 `Silo-2.3.0-windows-x64.zip`。不要压缩整个 CMake 构建目录。排除自检数据、日志、源文件和本地历史归档。用 `Get-FileHash -Algorithm SHA256` 生成校验值，并核对发行说明。
 
 `--self-check` 和 `--ui-check` 是本地隔离检查入口，不代表安装器或首次运行向导。自检写临时数据需要可执行文件目录可写；常规程序数据位置不随可执行文件改变。
 
-## 发布边界
+## 发布
 
-本轮仅生成本地可运行产物，不自动推送、创建标签、上传 Release、签名或选择许可证。数字签名、安装器、自动更新和干净设备验收在正式发布需求中另行处理。
+在 GitHub Releases 选择与构建对应的提交，使用 `v2.3.0` 形式的标签，附上程序 ZIP 和对应校验文件。发行说明见 [2.3.0](RELEASE_NOTES_2.3.0.md)。

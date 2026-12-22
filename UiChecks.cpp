@@ -64,7 +64,7 @@ int runUiChecks()
             if (entry.type == ContentType::Files) fileId = entry.id;
         }
         window.model->favorite(textId); window.showPanel(true); wait();
-        check("default panel width and content fit", window.width() == 336 && window.list->width() > 250 && window.panel->isVisible());
+        check("default panel width and content fit", window.panel->width() == 336 && window.list->width() > 250 && window.panel->isVisible());
         window.grab().save(QDir(output).filePath("sidebar-light.png"));
         window.toggleSearch(); window.search->setText(QStringLiteral("侧影")); wait(180);
         check("Chinese query reaches matching stable ID", window.model->matches() == 1 && window.model->idAt(window.model->index(0)) == textId);

@@ -1,6 +1,7 @@
 #include "ImageViewer.h"
 #include "ThemeManager.h"
 #include <QEvent>
+#include <QFrame>
 #include <QGraphicsPixmapItem>
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -115,13 +116,19 @@ void ImageCanvas::drawBackground(QPainter *painter, const QRectF &rect)
 ImageViewer::ImageViewer(QWidget *parent) : QWidget(parent)
 {
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(0, 0, 0, 0); layout->setSpacing(8);
-    auto *bar = new QHBoxLayout;
-    bar->setSpacing(4);
+    layout->setContentsMargins(0, 0, 0, 0); layout->setSpacing(10);
+    auto *toolbarWrap = new QHBoxLayout;
+    toolbarWrap->setContentsMargins(0, 0, 0, 0);
+    auto *toolbar = new QFrame(this);
+    toolbar->setObjectName("viewerToolbar");
+    auto *bar = new QHBoxLayout(toolbar);
+    bar->setContentsMargins(6, 4, 6, 4);
+    bar->setSpacing(2);
     tools = bar;
     canvas = new ImageCanvas(this);
+    canvas->setObjectName("imageCanvas");
     auto add = [&](const QString &label, const QString &description, auto callback) {
-        auto *button = new QPushButton(label, this);
+        auto *button = new QPushButton(label, toolbar);
         button->setObjectName("viewerToolButton");
         button->setAutoDefault(false);
         button->setAccessibleName(description);
@@ -132,14 +139,16 @@ ImageViewer::ImageViewer(QWidget *parent) : QWidget(parent)
     };
     add(QStringLiteral("适应窗口"), QStringLiteral("适应窗口  Ctrl+0"), [this] { canvas->fitImage(); });
     add(QStringLiteral("原始大小"), QStringLiteral("原始大小  Ctrl+1"), [this] { canvas->setZoom(1); });
-    bar->addSpacing(8);
+    bar->addSpacing(6);
     auto *zoomOut = add(QStringLiteral("−"), QStringLiteral("缩小  Ctrl+−"), [this] { canvas->setZoom(canvas->zoom() / 1.25); });
-    zoomOut->setFixedWidth(34);
-    ratio = new QLabel("100%", this); ratio->setObjectName("hintLabel"); ratio->setFixedWidth(54); ratio->setAlignment(Qt::AlignCenter); bar->addWidget(ratio);
+    zoomOut->setFixedWidth(30);
+    ratio = new QLabel("100%", toolbar); ratio->setObjectName("hintLabel"); ratio->setFixedWidth(50); ratio->setAlignment(Qt::AlignCenter); bar->addWidget(ratio);
     auto *zoomIn = add(QStringLiteral("+"), QStringLiteral("放大  Ctrl++"), [this] { canvas->setZoom(canvas->zoom() * 1.25); });
-    zoomIn->setFixedWidth(34);
-    bar->addStretch();
-    layout->addLayout(bar); layout->addWidget(canvas, 1);
+    zoomIn->setFixedWidth(30);
+    toolbarWrap->addStretch();
+    toolbarWrap->addWidget(toolbar);
+    toolbarWrap->addStretch();
+    layout->addLayout(toolbarWrap); layout->addWidget(canvas, 1);
     connect(canvas, &ImageCanvas::zoomChanged, this, [this](qreal zoom) { ratio->setText(QString::number(zoom * 100, 'f', zoom < 0.1 ? 1 : 0) + "%"); });
 }
 void ImageViewer::setImage(const QImage &image) { canvas->setImage(image); }

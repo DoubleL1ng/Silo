@@ -1,4 +1,5 @@
 #pragma once
+#include "ThemeManager.h"
 #include <QApplication>
 #include <QCursor>
 #include <QScreen>
@@ -22,4 +23,5 @@ inline void placeWindow(QWidget *window, QSize preferred, const QByteArray &geom
     for (auto *screen : QApplication::screens()) if (screen->availableGeometry().contains(rect)) visible = true;
     if (!visible || geometry.isEmpty()) rect.moveCenter(work.center());
     window->setGeometry(rect);
+    ThemeManager::applyNativeFrame(window, ThemeManager::paletteFromSettings());
 }

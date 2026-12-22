@@ -1,5 +1,7 @@
 # Build artifacts
 build/
+version/*.zip
+version/*.sha256
 
 # IDE files
 .qtcreator/

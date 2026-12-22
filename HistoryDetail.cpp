@@ -71,7 +71,11 @@ HistoryDetail::HistoryDetail(HistoryModel *source, HistoryPersistence *storage)
     placeWindow(this, QSize(800, 620), settings.value("windows/detail").toByteArray());
     refreshTheme();
 }
-void HistoryDetail::refreshTheme() { setStyleSheet(ThemeManager::dialogStyleSheet(ThemeManager::paletteFromSettings())); }
+void HistoryDetail::refreshTheme() {
+    const auto palette = ThemeManager::paletteFromSettings();
+    setStyleSheet(ThemeManager::dialogStyleSheet(palette));
+    ThemeManager::applyNativeFrame(this, palette);
+}
 void HistoryDetail::showResult(const QString &message) { status->setText(message); }
 void HistoryDetail::showSavedFile(const QString &path, const QString &warning) {
     savedPath = path; status->setText(QStringLiteral("已保存到 %1").arg(path) + (warning.isEmpty() ? QString() : QLatin1Char('\n') + warning)); folderButton->show();

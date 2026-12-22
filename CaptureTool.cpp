@@ -60,7 +60,7 @@ public:
         viewer = new ImageViewer(this); layout->addWidget(viewer, 1);
         status = new QLabel(this); status->setObjectName("hintLabel"); status->setWordWrap(true); status->setTextInteractionFlags(Qt::TextSelectableByMouse); layout->addWidget(status);
         auto *bar = new QHBoxLayout;
-        retakeButton = new QPushButton(QStringLiteral("重新截图"), this); retakeButton->setObjectName("viewerToolButton"); viewer->tools->addWidget(retakeButton);
+        retakeButton = new QPushButton(QStringLiteral("重新截图"), this); bar->addWidget(retakeButton);
         folderButton = new QPushButton(QStringLiteral("打开文件夹"), this); folderButton->hide(); bar->addWidget(folderButton);
         bar->addStretch();
         auto *closeButton = new QPushButton(QStringLiteral("关闭"), this); bar->addWidget(closeButton);
@@ -156,26 +156,38 @@ protected:
         toolbar->move(x, y); toolbar->show();
     }
     void paintEvent(QPaintEvent *) override {
-        QPainter p(this); p.drawPixmap(rect(), tool->frozen); p.fillRect(rect(), QColor(0, 0, 0, 97));
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
+        p.drawPixmap(rect(), tool->frozen); p.fillRect(rect(), QColor(0, 0, 0, 97));
+        const QColor accent(ThemeManager::paletteFromSettings().accent);
+        const QColor pillBg(24, 24, 27, 215);
+        const QColor pillBorder(255, 255, 255, 40);
         if (!selection.isEmpty()) {
             p.save(); p.setClipRect(selection); p.drawPixmap(rect(), tool->frozen); p.restore();
-            p.setPen(QPen(QColor(ThemeManager::paletteFromSettings().accent), 1)); p.setBrush(Qt::NoBrush);
-            p.drawRect(selection.adjusted(0, 0, -1, -1));
-            p.setBrush(Qt::white);
-            for (auto point : handles()) p.drawRect(QRect(point - QPoint(3, 3), QSize(6, 6)));
+            p.setPen(QPen(accent, 1.5)); p.setBrush(Qt::NoBrush);
+            p.drawRect(QRectF(selection).adjusted(0.5, 0.5, -0.5, -0.5));
+            p.setPen(QPen(accent, 1.5)); p.setBrush(Qt::white);
+            for (auto point : handles()) p.drawRoundedRect(QRectF(point.x() - 3.5, point.y() - 3.5, 7, 7), 2, 2);
             const auto pixels = pixelRect();
             const auto area = hostArea();
-            QRect label(selection.left(), selection.top() - 30, 180, 24);
+            const QString dimText = QStringLiteral("%1 × %2 px").arg(pixels.width()).arg(pixels.height());
+            const int pillWidth = qMax(92, p.fontMetrics().horizontalAdvance(dimText) + 20);
+            QRect label(selection.left(), selection.top() - 32, pillWidth, 24);
             if (label.top() < area.top()) label.moveTop(selection.top() + 8);
             label.moveLeft(qBound(area.left(), label.left(), qMax(area.left(), area.right() - label.width())));
-            p.fillRect(label, QColor(25, 25, 25)); p.setPen(Qt::white);
-            p.drawText(label, Qt::AlignCenter, QStringLiteral("%1 × %2 px").arg(pixels.width()).arg(pixels.height()));
+            p.setPen(QPen(pillBorder, 1)); p.setBrush(pillBg);
+            p.drawRoundedRect(QRectF(label).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+            p.setPen(Qt::white);
+            p.drawText(label, Qt::AlignCenter, dimText);
         } else {
             auto *screen = QApplication::screenAt(QCursor::pos());
             const QRect area = (screen ? screen->availableGeometry() : tool->virtualRect).translated(-tool->virtualRect.topLeft());
-            const QRect label(area.center().x() - 180, area.top() + 16, 360, 40);
-            p.fillRect(label, QColor(25, 25, 25)); p.setPen(Qt::white);
-            p.drawText(label, Qt::AlignCenter, hint.isEmpty() ? QStringLiteral("拖动选择区域 · Esc 退出") : hint);
+            const QString text = hint.isEmpty() ? QStringLiteral("拖动选择区域 · Esc 退出") : hint;
+            const int pillWidth = qMax(260, p.fontMetrics().horizontalAdvance(text) + 36);
+            const QRect label(area.center().x() - pillWidth / 2, area.top() + 18, pillWidth, 38);
+            p.setPen(QPen(pillBorder, 1)); p.setBrush(pillBg);
+            p.drawRoundedRect(QRectF(label).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+            p.setPen(Qt::white);
+            p.drawText(label, Qt::AlignCenter, text);
         }
     }
     void mousePressEvent(QMouseEvent *event) override {
@@ -384,4 +396,9 @@ void CaptureTool::finish() {
     if (preview) { auto dialog = preview; preview = nullptr; dialog->close(); }
     restoreOwnedWindows(); emit previewDialogStateChanged(false);
 }
-void CaptureTool::refreshTheme() { if (preview) preview->setStyleSheet(ThemeManager::dialogStyleSheet(ThemeManager::paletteFromSettings())); }
+void CaptureTool::refreshTheme() {
+    if (!preview) return;
+    const auto palette = ThemeManager::paletteFromSettings();
+    preview->setStyleSheet(ThemeManager::dialogStyleSheet(palette));
+    ThemeManager::applyNativeFrame(preview, palette);
+}

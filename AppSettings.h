@@ -11,6 +11,7 @@ inline const QString kOrganization = QStringLiteral("Silo");
 inline const QString kApplication = QStringLiteral("Silo");
 
 inline const QString kCaptureHotkey = QStringLiteral("shortcuts/capture");
+inline const QString kApplicationsHotkey = QStringLiteral("shortcuts/applications");
 inline const QString kCaptureDirectToHistory = QStringLiteral("capture/directToHistory");
 inline const QString kSavePath = QStringLiteral("savePath");
 inline const QString kSaveFormat = QStringLiteral("saveFormat");
@@ -123,20 +124,20 @@ inline ThemePalette getDarkThemePalette()
 {
     // Windows 11 深色 Fluent 令牌
     return {
-        QStringLiteral("#1C1E23"),   // background（面板底色）
-        QStringLiteral("#25282E"),   // secondaryBackground（卡片/输入框）
-        QStringLiteral("#EFF1F5"),   // text
-        QStringLiteral("#AEB5C1"),   // secondaryText
-        QStringLiteral("#2B2E35"),   // buttonBackground
-        QStringLiteral("#343840"),   // buttonHover
-        QStringLiteral("#30353E"),   // buttonPressed
-        QStringLiteral("#3B4049"),   // border
-        QStringLiteral("#91B8FF"),   // accent
-        QStringLiteral("#AAC9FF"),   // accentHover
-        QStringLiteral("#14243E"),   // accentText
-        QStringLiteral("#2E333C"),   // cardHover
-        QStringLiteral("#596373"), // scrollThumb
-        QStringLiteral("#7B8799"), // scrollThumbHover
+        QStringLiteral("#1B1B1D"),   // background（面板底色）
+        QStringLiteral("#242426"),   // secondaryBackground（卡片/输入框）
+        QStringLiteral("#F2F2F3"),   // text
+        QStringLiteral("#A7A7AC"),   // secondaryText
+        QStringLiteral("#29292C"),   // buttonBackground
+        QStringLiteral("#333336"),   // buttonHover
+        QStringLiteral("#303033"),   // buttonPressed
+        QStringLiteral("#363639"),   // border
+        QStringLiteral("#89B4FA"),   // accent
+        QStringLiteral("#A0C5FF"),   // accentHover
+        QStringLiteral("#10213B"),   // accentText
+        QStringLiteral("#2D2D30"),   // cardHover
+        QStringLiteral("#57575D"), // scrollThumb
+        QStringLiteral("#787880"), // scrollThumbHover
         QStringLiteral("#2C384D"), QStringLiteral("#FFB4AB"),
         QStringLiteral("#FFD479"), QStringLiteral("#86D6A0")
     };

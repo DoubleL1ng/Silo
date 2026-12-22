@@ -29,9 +29,12 @@ int main(int argc, char *argv[])
     app.setApplicationDisplayName(QStringLiteral("侧影")); app.setApplicationVersion(QStringLiteral(SILO_VERSION));
     app.setQuitOnLastWindowClosed(false); app.setWindowIcon(QIcon(QStringLiteral(":/icons/silo_logo.ico")));
     QFont font;
-    font.setFamilies({QStringLiteral("Microsoft YaHei UI"), QStringLiteral("Microsoft YaHei"), QStringLiteral("Segoe UI")});
+    font.setFamilies({QStringLiteral("Noto Sans SC"), QStringLiteral("Microsoft YaHei UI"), QStringLiteral("Microsoft YaHei"), QStringLiteral("Segoe UI")});
     font.setPixelSize(14);
-    font.setStyleStrategy(QFont::PreferAntialias);
+    font.setWeight(QFont::Normal);
+    font.setHintingPreference(QFont::PreferNoHinting);
+    font.setStyleStrategy(static_cast<QFont::StyleStrategy>(
+        QFont::PreferAntialias | QFont::NoSubpixelAntialias | QFont::PreferOutline));
     app.setFont(font);
     if (app.arguments().contains(QStringLiteral("--self-check"))) return runCoreChecks();
     if (app.arguments().contains(QStringLiteral("--ui-check"))) return runUiChecks();

@@ -1,4 +1,10 @@
 #include "MainWindow.h"
+#include "ExitDialog.h"
+#include "SidebarEmptyState.h"
+#include <QStyle>
+#include "LauncherPage.h"
+#include <QStackedWidget>
+#include <QButtonGroup>
 #include "AppSettings.h"
 #include "CaptureTool.h"
 #include "ClipboardService.h"
@@ -14,6 +20,7 @@
 #include "WindowPlacement.h"
 #include "DockStrip.h"
 #include "UiIcons.h"
+#include <QAction>
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
@@ -24,6 +31,7 @@
 #include <QEnterEvent>
 #include <QEventLoop>
 #include <QFileInfo>
+#include <QFrame>
 #include <QGraphicsDropShadowEffect>
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -34,6 +42,8 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QPainter>
+
 #include <QPropertyAnimation>
 #include <QPushButton>
 #include <QRegion>
@@ -52,6 +62,38 @@
 
 namespace {
 constexpr int toolbarIconSize = 14;
+constexpr int kPanelShadowMargin = 10;
+
+class PanelShell final : public QWidget {
+public:
+    explicit PanelShell(QWidget *parent) : QWidget(parent) {
+        setAttribute(Qt::WA_TranslucentBackground);
+    }
+    QPointer<QWidget> target;
+    QPointer<QWidget> motion;
+    bool dark = false;
+protected:
+    void paintEvent(QPaintEvent *) override {
+        if (!target || !target->isVisible() || (motion && motion->isVisible())) return;
+        const QRectF surface(target->geometry());
+        if (surface.isEmpty()) return;
+        QPainter p(this);
+        p.setCompositionMode(QPainter::CompositionMode_Source);
+        p.fillRect(rect(), Qt::transparent);
+        p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        constexpr qreal radius = 12;
+        for (int layer = 9; layer >= 1; --layer) {
+            const qreal spread = layer * 0.9;
+            const qreal weight = 1.0 - layer / 11.0;
+            const int alpha = qRound((dark ? 22 : 12) * weight * weight);
+            p.setBrush(QColor(0, 0, 0, alpha));
+            p.drawRoundedRect(surface.adjusted(-spread, -spread, spread, spread).translated(0, 2),
+                              radius + spread, radius + spread);
+        }
+    }
+};
 }
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
@@ -79,7 +121,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     connect(model, &HistoryModel::changed, this, &MainWindow::queueSave);
     connect(model, &HistoryModel::stateChanged, this, &MainWindow::refreshState);
     connect(model, &HistoryModel::feedback, this, &MainWindow::showFeedback);
-    connect(model, &HistoryModel::undoChanged, this, [this](bool available) { undo->setVisible(available); positionOverlays(); });
+    connect(model, &HistoryModel::undoChanged, this, [this](bool available) { historyUndoAvailable = available; undo->setVisible(available && currentPage == SidebarPage::Clipboard); positionOverlays(); });
     connect(model, &HistoryModel::thumbnailRequested, this, [this](const QString &id, const QString &file) {
         QTimer::singleShot(0, this, [this, id, file] {
             const auto *entry = model->find(id);
@@ -92,26 +134,11 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     connect(undo, &QPushButton::clicked, model, &HistoryModel::undoRemove);
     connect(clipboard, &ClipboardService::collected, this, [this](const HistoryEntry &entry) { if (!exiting) model->add(entry); });
     connect(clipboard, &ClipboardService::currentChanged, model, &HistoryModel::setCurrent);
-    connect(model, &HistoryModel::structureAboutToChange, this, [this] {
-        selectedId = model->idAt(list->currentIndex()); selectedRow = list->currentIndex().row(); oldScroll = list->verticalScrollBar()->value();
-        auto anchor = list->indexAt(QPoint(8, 8));
-        if (model->idAt(anchor).isEmpty()) anchor = model->index(anchor.row() + 1);
-        anchorId = model->idAt(anchor); anchorOffset = list->visualRect(anchor).top();
-    });
+    connect(model, &HistoryModel::structureAboutToChange, this, &MainWindow::captureHistoryViewport);
     connect(model, &HistoryModel::structureChanged, this, [this] {
-        const auto selected = model->indexForId(selectedId);
-        if (selected.isValid()) list->setCurrentIndex(selected);
-        else if (!selectedId.isEmpty() && model->rowCount()) {
-            const int start = qBound(0, selectedRow, model->rowCount() - 1);
-            for (int offset = 0; offset < model->rowCount(); ++offset) {
-                const int row = (start + offset) % model->rowCount();
-                if (!model->idAt(model->index(row)).isEmpty()) { list->setCurrentIndex(model->index(row)); break; }
-            }
-        }
-        list->doItemsLayout();
-        const auto anchor = model->indexForId(anchorId);
-        if (oldScroll > 0 && anchor.isValid()) { list->scrollTo(anchor, QAbstractItemView::PositionAtTop); list->verticalScrollBar()->setValue(list->verticalScrollBar()->value() - anchorOffset); }
-        else list->verticalScrollBar()->setValue(oldScroll);
+        // Collection and saving continue on both pages. Restore visual anchors
+        // only when the history page is actually being used.
+        if (currentPage == SidebarPage::Clipboard && !docked) restoreHistoryViewport();
         refreshState();
     });
     connect(persistence, &HistoryPersistence::loaded, this, [this](const LoadResult &result) {
@@ -121,10 +148,34 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
         if (AppSettings::createSettings().value("history/retentionDays", 0).toInt() > 0 && !result.legacy) model->applyPolicy();
         auto settings = AppSettings::createSettings();
         if (!settings.value("ui/onboardingDismissed", false).toBool() && result.entries.isEmpty() && result.error.isEmpty()) {
-            auto *tip = new QPushButton(QStringLiteral("复制后在这里找回，单击记录即可复制。%1  ×").arg(tray->effectivePanelKey().isEmpty() ? QString() : tray->effectivePanelKey() + QStringLiteral(" 呼出面板。")), panel);
-            tip->setFlat(true); tip->setToolTip(QStringLiteral("点击关闭提示")); tip->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-            static_cast<QVBoxLayout *>(panel->layout())->insertWidget(3, tip);
-            connect(tip, &QPushButton::clicked, this, [tip] { AppSettings::createSettings().setValue("ui/onboardingDismissed", true); tip->deleteLater(); });
+            const auto palette = ThemeManager::paletteForMode(themeMode);
+            const auto dpr = devicePixelRatioF();
+            onboardingBanner = new QFrame(historyPage);
+            onboardingBanner->setObjectName("onboardingBanner");
+            auto *bannerLayout = new QHBoxLayout(onboardingBanner);
+            bannerLayout->setContentsMargins(10, 8, 6, 8);
+            bannerLayout->setSpacing(8);
+            onboardingIcon = new QLabel(onboardingBanner);
+            onboardingIcon->setFixedSize(16, 16);
+            onboardingIcon->setPixmap(tintedIcon("info", palette.accent, dpr, 15).pixmap(QSize(15, 15), dpr));
+            bannerLayout->addWidget(onboardingIcon, 0, Qt::AlignVCenter);
+            auto *text = new QLabel(QStringLiteral("复制后在这里找回，单击记录即可复制。%1").arg(tray->effectivePanelKey().isEmpty() ? QString() : tray->effectivePanelKey() + QStringLiteral(" 呼出面板。")), onboardingBanner);
+            text->setObjectName("onboardingText");
+            text->setWordWrap(true);
+            bannerLayout->addWidget(text, 1);
+            onboardingClose = new QToolButton(onboardingBanner);
+            onboardingClose->setObjectName("bannerClose");
+            onboardingClose->setFixedSize(24, 24);
+            onboardingClose->setIconSize(QSize(12, 12));
+            onboardingClose->setIcon(tintedIcon("close", palette.secondaryText, dpr, 12));
+            onboardingClose->setToolTip(QStringLiteral("关闭提示"));
+            onboardingClose->setAccessibleName(QStringLiteral("关闭提示"));
+            bannerLayout->addWidget(onboardingClose, 0, Qt::AlignVCenter);
+            static_cast<QVBoxLayout *>(historyPage->layout())->insertWidget(2, onboardingBanner);
+            connect(onboardingClose, &QToolButton::clicked, this, [this] {
+                AppSettings::createSettings().setValue("ui/onboardingDismissed", true);
+                if (onboardingBanner) { onboardingBanner->deleteLater(); onboardingBanner = nullptr; onboardingIcon = nullptr; onboardingClose = nullptr; }
+            });
         }
     });
     connect(persistence, &HistoryPersistence::saved, this, [this](const SaveResult &result) {
@@ -133,6 +184,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
         if (result.error.isEmpty()) notifiedFailure = false;
     });
     connect(tray, &TrayIcon::trayLeftClicked, this, &MainWindow::activateFromSecondInstance);
+    connect(tray, &TrayIcon::historyRequested, this, [this] { selectPage(SidebarPage::Clipboard, false); showPanel(true); });
+    connect(tray, &TrayIcon::applicationsRequested, this, [this] { selectPage(SidebarPage::Applications, false); showPanel(true); });
     connect(tray, &TrayIcon::settingsUpdated, this, &MainWindow::refreshSettings);
     connect(tray, &TrayIcon::clearHistoryRequested, this, &MainWindow::clearHistory);
     connect(tray, &TrayIcon::pauseRequested, this, &MainWindow::pauseRecording);
@@ -144,7 +197,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     connect(detail, &QDialog::finished, this, [this] {
         const auto index = model->indexForId(detail->entryId());
         if (index.isValid()) list->setCurrentIndex(index);
-        if (QApplication::applicationState() == Qt::ApplicationActive && !docked && !capturing) { activateWindow(); list->setFocus(); }
+        if (currentPage == SidebarPage::Clipboard && QApplication::applicationState() == Qt::ApplicationActive && !docked && !capturing) { activateWindow(); list->setFocus(); }
     });
     capture->transientUsage = [this] { return model->transientBytes(); };
     capture->acceptCapture = [this](const QImage &image) {
@@ -168,25 +221,44 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 MainWindow::~MainWindow() { qApp->removeEventFilter(this); delete dockStrip; delete detail; delete capture; delete tray; delete persistence; }
 void MainWindow::setupUi()
 {
-    auto *shell = new QWidget(this); setCentralWidget(shell);
+    auto *shell = new PanelShell(this); setCentralWidget(shell);
     panel = new QWidget(shell); panel->setObjectName("centralWidget");
+    shell->target = panel;
     motionLayer = new QLabel(shell); motionLayer->setObjectName("sidebarMotionLayer");
+    shell->motion = motionLayer;
     motionLayer->setAlignment(Qt::AlignLeft | Qt::AlignTop); motionLayer->setStyleSheet("background: transparent; border: none; padding: 0px; margin: 0px;");
     motionLayer->setAttribute(Qt::WA_TransparentForMouseEvents); motionLayer->hide();
-    auto *layout = new QVBoxLayout(panel); layout->setContentsMargins(16, 12, 16, 12); layout->setSpacing(12);
+    auto *outerLayout = new QVBoxLayout(panel); outerLayout->setContentsMargins(16, 12, 16, 12); outerLayout->setSpacing(12);
     auto *bar = new QHBoxLayout; bar->setSpacing(4);
-    auto *logo = new QLabel(panel); logo->setPixmap(QIcon(":/icons/silo_logo.ico").pixmap(18, 18)); bar->addWidget(logo);
-    auto *brand = new QLabel(QStringLiteral("侧影"), panel); brand->setObjectName("appTitle"); bar->addWidget(brand); bar->addStretch();
+    logo = new QLabel(panel); logo->setFixedSize(20, 20); bar->addWidget(logo);
+    auto *brand = new QLabel(QStringLiteral("侧影"), panel);
+    brand->setObjectName("appTitle");
+    bar->addWidget(brand);
+    bar->addStretch();
     auto iconButton = [this](const QString &name) { auto *button = new QToolButton(panel); button->setObjectName("topActionButton"); button->setFixedSize(32, 32); button->setIconSize(QSize(toolbarIconSize, toolbarIconSize)); button->setToolButtonStyle(Qt::ToolButtonIconOnly); button->setAccessibleName(name); button->setToolTip(name); return button; };
     github = iconButton("GitHub"); bar->addWidget(github); connect(github, &QToolButton::clicked, this, [] { QDesktopServices::openUrl(QUrl(AppSettings::kGitHubUrl)); });
     themeButton = iconButton(QStringLiteral("切换主题")); bar->addWidget(themeButton); connect(themeButton, &QToolButton::clicked, this, [this] { tray->setThemeMode(ThemeManager::isLightModeValue(themeMode) ? "dark" : "light"); });
     pin = iconButton(QStringLiteral("固定面板")); pin->setCheckable(true); bar->addWidget(pin);
     connect(pin, &QToolButton::toggled, this, [this](bool value) { pinned = value; AppSettings::createSettings().setValue(AppSettings::kSidebarPinned, value); pin->setToolTip(value ? QStringLiteral("已固定面板") : QStringLiteral("固定面板")); });
     settingsButton = iconButton(QStringLiteral("设置")); bar->addWidget(settingsButton); connect(settingsButton, &QToolButton::clicked, this, [this] { tray->openSettingsDialog(); });
-    exitButton = iconButton(QStringLiteral("退出侧影")); bar->addWidget(exitButton); connect(exitButton, &QToolButton::clicked, this, &MainWindow::requestExit); layout->addLayout(bar);
+    exitButton = iconButton(QStringLiteral("退出侧影")); exitButton->setProperty("closeAction", true); bar->addWidget(exitButton); connect(exitButton, &QToolButton::clicked, this, &MainWindow::requestExit); outerLayout->addLayout(bar);
+    auto *navigation = new QWidget(panel); navigation->setObjectName("pageNavigation"); navigation->setFixedHeight(36);
+    auto *navigationLayout = new QHBoxLayout(navigation); navigationLayout->setContentsMargins(3, 3, 3, 3); navigationLayout->setSpacing(3);
+    auto *navigationGroup = new QButtonGroup(navigation); navigationGroup->setExclusive(true);
+    auto makeTab = [&](const QString &name) {
+        auto *button = new QToolButton(navigation); button->setText(name); button->setAccessibleName(name);
+        button->setObjectName("pageTab"); button->setCheckable(true); button->setFixedHeight(30);
+        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed); navigationGroup->addButton(button); navigationLayout->addWidget(button, 1); return button;
+    };
+    clipboardTab = makeTab(QStringLiteral("剪贴板")); applicationsTab = makeTab(QStringLiteral("应用"));
+    outerLayout->addWidget(navigation);
+    pages = new QStackedWidget(panel); pages->setObjectName("sidebarPages");
+    pages->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding); outerLayout->addWidget(pages, 1);
+    historyPage = new QWidget(pages); historyPage->setObjectName("clipboardPage"); pages->addWidget(historyPage);
+    auto *layout = new QVBoxLayout(historyPage); layout->setContentsMargins(0, 0, 0, 0); layout->setSpacing(12);
     auto *captureRow = new QHBoxLayout; captureRow->setSpacing(8);
-    auto *region = new QPushButton(QStringLiteral("区域截图"), panel); region->setObjectName("captureActionButton"); region->setProperty("accent", true); region->setFixedHeight(40); captureRow->addWidget(region, 1);
-    auto *full = new QPushButton(QStringLiteral("全屏截图"), panel); full->setObjectName("captureActionButton"); full->setFixedHeight(40); captureRow->addWidget(full, 1); connect(full, &QPushButton::clicked, capture, &CaptureTool::captureFullScreen); layout->addLayout(captureRow);
+    region = new QPushButton(QStringLiteral("区域截图"), panel); region->setObjectName("captureActionButton"); region->setProperty("accent", true); region->setFixedHeight(36); region->setIconSize(QSize(16, 16)); captureRow->addWidget(region, 1);
+    full = new QPushButton(QStringLiteral("全屏截图"), panel); full->setObjectName("captureActionButton"); full->setFixedHeight(36); full->setIconSize(QSize(16, 16)); captureRow->addWidget(full, 1); connect(full, &QPushButton::clicked, capture, &CaptureTool::captureFullScreen); layout->addLayout(captureRow);
     connect(region, &QPushButton::clicked, capture, &CaptureTool::captureRegion);
     auto *historyBar = new QHBoxLayout;
     resultCount = new QLabel(QStringLiteral("历史记录"), panel); resultCount->setObjectName("historyTitle"); historyBar->addWidget(resultCount); historyBar->addStretch();
@@ -196,13 +268,52 @@ void MainWindow::setupUi()
         else { resetFilter(); searchButton->setChecked(false); searchArea->hide(); list->setFocus(); }
     });
     searchArea = new QWidget(panel); auto *searchLayout = new QVBoxLayout(searchArea); searchLayout->setContentsMargins(0, 0, 0, 0); searchLayout->setSpacing(8);
-    search = new QLineEdit(searchArea); search->setPlaceholderText(QStringLiteral("搜索历史")); search->setClearButtonEnabled(true); searchLayout->addWidget(search);
-    auto *filters = new QHBoxLayout;
-    type = new QComboBox(searchArea); type->addItems({QStringLiteral("全部"), QStringLiteral("文字"), QStringLiteral("图片"), QStringLiteral("文件")}); filters->addWidget(type, 1);
-    onlyFavorites = new QCheckBox(QStringLiteral("只看收藏"), searchArea); filters->addWidget(onlyFavorites); searchLayout->addLayout(filters); searchArea->hide(); layout->addWidget(searchArea);
-    connect(search, &QLineEdit::textChanged, this, [this] { searchTimer.start(); });
-    connect(type, &QComboBox::currentIndexChanged, this, [this] { searchTimer.start(); });
-    connect(onlyFavorites, &QCheckBox::toggled, this, [this] { searchTimer.start(); });
+    search = new QLineEdit(searchArea); search->setPlaceholderText(QStringLiteral("搜索历史")); search->setClearButtonEnabled(false);
+    searchLeadingAction = search->addAction(QIcon(), QLineEdit::LeadingPosition);
+    searchClearAction = search->addAction(QIcon(), QLineEdit::TrailingPosition);
+    searchClearAction->setVisible(false);
+    searchClearAction->setToolTip(QStringLiteral("清除搜索"));
+    connect(searchClearAction, &QAction::triggered, this, [this] { search->clear(); search->setFocus(); });
+    searchLayout->addWidget(search);
+    // Keep QComboBox and QCheckBox hidden as backing controls synced with filter chips.
+    type = new QComboBox(searchArea); type->addItems({QStringLiteral("全部"), QStringLiteral("文字"), QStringLiteral("图片"), QStringLiteral("文件")}); type->hide();
+    onlyFavorites = new QCheckBox(QStringLiteral("只看收藏"), searchArea); onlyFavorites->hide();
+    auto *chipRow = new QHBoxLayout; chipRow->setContentsMargins(0, 0, 0, 0); chipRow->setSpacing(5);
+    typeChipGroup = new QButtonGroup(searchArea); typeChipGroup->setExclusive(true);
+    const QStringList chipLabels{QStringLiteral("全部"), QStringLiteral("文字"), QStringLiteral("图片"), QStringLiteral("文件")};
+    for (int i = 0; i < chipLabels.size(); ++i) {
+        auto *chip = new QPushButton(chipLabels[i], searchArea);
+        chip->setObjectName("filterChip"); chip->setCheckable(true); chip->setChecked(i == 0);
+        chip->setCursor(Qt::PointingHandCursor); chip->setAutoDefault(false);
+        typeChipGroup->addButton(chip, i); chipRow->addWidget(chip);
+    }
+    favChip = new QPushButton(QStringLiteral("收藏"), searchArea);
+    favChip->setObjectName("filterChip"); favChip->setCheckable(true);
+    favChip->setIconSize(QSize(12, 12)); favChip->setCursor(Qt::PointingHandCursor); favChip->setAutoDefault(false);
+    chipRow->addWidget(favChip);
+    chipRow->addStretch();
+    searchLayout->addLayout(chipRow);
+    searchArea->hide(); layout->addWidget(searchArea);
+    connect(typeChipGroup, &QButtonGroup::idClicked, this, [this](int id) { type->setCurrentIndex(id); });
+    connect(favChip, &QPushButton::toggled, this, [this](bool checked) { onlyFavorites->setChecked(checked); });
+    connect(search, &QLineEdit::textChanged, this, [this](const QString &text) {
+        if (searchClearAction) searchClearAction->setVisible(!text.isEmpty());
+        searchTimer.start();
+    });
+    connect(type, &QComboBox::currentIndexChanged, this, [this](int idx) {
+        if (typeChipGroup) {
+            if (auto *btn = typeChipGroup->button(idx)) { QSignalBlocker b(typeChipGroup); btn->setChecked(true); }
+        }
+        searchTimer.start();
+    });
+    connect(onlyFavorites, &QCheckBox::toggled, this, [this](bool checked) {
+        if (favChip) {
+            { QSignalBlocker b(favChip); favChip->setChecked(checked); }
+            const auto palette = ThemeManager::paletteForMode(themeMode);
+            favChip->setIcon(tintedIcon("favorite", checked ? palette.accent : palette.secondaryText, devicePixelRatioF(), 12));
+        }
+        searchTimer.start();
+    });
     connect(search, &QLineEdit::returnPressed, this, [this] {
         for (int i = 0; i < model->rowCount(); ++i) if (!model->idAt(model->index(i)).isEmpty()) { list->setCurrentIndex(model->index(i)); list->setFocus(); break; }
     });
@@ -219,18 +330,130 @@ void MainWindow::setupUi()
     connect(delegate, &HistoryItemDelegate::favoriteRequested, this, [this](const QString &id) { QTimer::singleShot(0, this, [this, id] { model->favorite(id); }); });
     connect(delegate, &HistoryItemDelegate::moreRequested, this, [this](const QString &id) { QTimer::singleShot(0, this, [this, id] { showEntryMenu(id); }); });
     connect(list, &QListView::customContextMenuRequested, this, [this](const QPoint &pos) { showEntryMenu(model->idAt(list->indexAt(pos)), list->viewport()->mapToGlobal(pos)); });
-    empty = new QLabel(QStringLiteral("正在读取历史…"), panel); empty->setWordWrap(true); empty->setAlignment(Qt::AlignCenter); empty->setObjectName("hintLabel"); layout->addWidget(empty);
-    clearFilter = new QPushButton(QStringLiteral("清除筛选"), panel); clearFilter->hide(); layout->addWidget(clearFilter); connect(clearFilter, &QPushButton::clicked, this, &MainWindow::resetFilter);
-    status = new QLabel(panel); status->setWordWrap(true); status->setObjectName("hintLabel"); layout->addWidget(status);
-    auto *actions = new QHBoxLayout;
-    retry = new QPushButton(QStringLiteral("重试保存"), panel); actions->addWidget(retry);
-    resume = new QPushButton(QStringLiteral("恢复记录"), panel); actions->addWidget(resume);
+    empty = new SidebarEmptyState(historyPage);
+    layout->addWidget(empty, 1);
+    connect(empty->action, &QPushButton::clicked, this, [this] {
+        if (onlyFavorites->isChecked() || type->currentIndex() || !search->text().isEmpty()) resetFilter();
+        else if (clipboard->paused) pauseRecording();
+    });
+    footer = new QWidget(historyPage);
+    footer->setObjectName("historyFooter");
+    footer->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    auto *footerLayout = new QVBoxLayout(footer);
+    footerLayout->setContentsMargins(0, 6, 0, 0);
+    footerLayout->setSpacing(2);
+    auto *saveRow = new QHBoxLayout;
+    status = new QLabel(footer);
+    status->setObjectName("hintLabel");
+    status->setWordWrap(true);
+    saveRow->addWidget(status, 1);
+    retry = new QPushButton(footer);
+    saveRow->addWidget(retry);
+    footerLayout->addLayout(saveRow);
+    auto *modeRow = new QHBoxLayout;
+    sessionMode = new QPushButton(QStringLiteral("退出时清除"), footer);
+    sessionMode->setToolTip(QStringLiteral("退出时清除本次新增的记录，点击更改记录方式"));
+    connect(sessionMode, &QPushButton::clicked, this, [this] { tray->openSettingsDialog(0); });
+    modeRow->addWidget(sessionMode);
+    modeRow->addStretch();
+    resume = new QPushButton(QStringLiteral("已暂停 · 恢复记录"), footer);
+    modeRow->addWidget(resume);
+    for (auto *button : {retry, sessionMode, resume}) {
+        button->setObjectName("footerAction");
+        button->setIconSize(QSize(14, 14));
+        button->setCursor(Qt::PointingHandCursor);
+    }
+    footerLayout->addLayout(modeRow);
+    layout->addWidget(footer);
     undo = new QPushButton(QStringLiteral("撤销删除"), panel); undo->hide();
-    layout->addLayout(actions);
     connect(retry, &QPushButton::clicked, this, [this] { if (model->writable) saveNow(); else { loading = true; persistence->load(); refreshState(); } });
     connect(resume, &QPushButton::clicked, this, &MainWindow::pauseRecording);
     feedback = new QLabel(panel); feedback->setObjectName("feedbackToast"); feedback->setAttribute(Qt::WA_TransparentForMouseEvents); feedback->setWordWrap(true); feedback->setOpenExternalLinks(true); feedback->hide();
+    launcher = new LauncherPage(pages); launcher->setObjectName("launcherPage"); pages->addWidget(launcher);
+    connect(launcher, &LauncherPage::launchRequested, this, [this](const QString &requestId) {
+        launchInteractions.insert(requestId, interactionEpoch);
+    });
+    connect(launcher, &LauncherPage::launchCompleted, this, [this](const QString &requestId, bool accepted) {
+        const auto request = launchInteractions.constFind(requestId);
+        if (request == launchInteractions.cend()) return;
+        const bool unchanged = request.value() == interactionEpoch;
+        launchInteractions.remove(requestId);
+        if (accepted && unchanged && currentPage == SidebarPage::Applications && !docked
+            && !pinned && !exiting && !capturing && !capture->busy() && !hasTransientWindow()) dockPanel();
+    });
+    connect(launcher, &LauncherPage::feedback, this, [this](const QString &message) {
+        if (currentPage == SidebarPage::Applications && !docked) showFeedback(message);
+    });
+    connect(launcher, &LauncherPage::holdChanged, this, &MainWindow::considerHide);
+    connect(clipboardTab, &QToolButton::clicked, this, [this] { selectPage(SidebarPage::Clipboard); });
+    connect(applicationsTab, &QToolButton::clicked, this, [this] { selectPage(SidebarPage::Applications); });
+    currentPage = AppSettings::createSettings().value("ui/lastPage", "clipboard").toString() == "applications" ? SidebarPage::Applications : SidebarPage::Clipboard;
+    pages->setCurrentIndex(currentPage == SidebarPage::Clipboard ? 0 : 1);
+    clipboardTab->setChecked(currentPage == SidebarPage::Clipboard); applicationsTab->setChecked(currentPage == SidebarPage::Applications);
+    auto *switchShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Tab), this); switchShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(switchShortcut, &QShortcut::activated, this, [this] { selectPage(currentPage == SidebarPage::Clipboard ? SidebarPage::Applications : SidebarPage::Clipboard); });
     auto *findShortcut = new QShortcut(QKeySequence::Find, this); findShortcut->setContext(Qt::WidgetWithChildrenShortcut); connect(findShortcut, &QShortcut::activated, this, &MainWindow::toggleSearch);
+}
+void MainWindow::selectPage(SidebarPage page, bool focus)
+{
+    if (capturing || exiting) return;
+    if (animation && (animation->state() == QAbstractAnimation::Running || motionPointerHeld)) {
+        animation->stop(); motionLayer->hide(); motionLayer->clear(); panel->setUpdatesEnabled(true);
+        setRevealProgress(docked ? 0.0 : 1.0); finishMotion();
+    }
+    const bool changed = currentPage != page;
+    if (changed) {
+        ++interactionEpoch;
+        if (currentPage == SidebarPage::Clipboard) captureHistoryViewport();
+    }
+    currentPage = page;
+    if (page == SidebarPage::Clipboard) {
+        model->reorderIfNeeded();
+        if (!docked) restoreHistoryViewport();
+    }
+    pages->setCurrentIndex(page == SidebarPage::Clipboard ? 0 : 1);
+    clipboardTab->setChecked(page == SidebarPage::Clipboard); applicationsTab->setChecked(page == SidebarPage::Applications);
+    AppSettings::createSettings().setValue("ui/lastPage", page == SidebarPage::Clipboard ? "clipboard" : "applications");
+    undo->setVisible(historyUndoAvailable && page == SidebarPage::Clipboard);
+    if (changed) { feedback->hide(); feedbackTimer.stop(); }
+
+    if (focus && !docked) focusCurrentPage();
+    positionOverlays();
+}
+void MainWindow::captureHistoryViewport()
+{
+    if (historyLayoutPending) return;
+    selectedId = model->idAt(list->currentIndex()); selectedRow = list->currentIndex().row();
+    oldScroll = list->verticalScrollBar()->value();
+    auto anchor = list->indexAt(QPoint(8, 8));
+    if (model->idAt(anchor).isEmpty()) anchor = model->index(anchor.row() + 1);
+    anchorId = model->idAt(anchor); anchorOffset = list->visualRect(anchor).top();
+    historyLayoutPending = true;
+}
+void MainWindow::restoreHistoryViewport()
+{
+    if (!historyLayoutPending) return;
+    historyLayoutPending = false;
+    const auto selected = model->indexForId(selectedId);
+    if (selected.isValid()) list->setCurrentIndex(selected);
+    else if (!selectedId.isEmpty() && model->rowCount()) {
+        const int start = qBound(0, selectedRow, model->rowCount() - 1);
+        for (int offset = 0; offset < model->rowCount(); ++offset) {
+            const int row = (start + offset) % model->rowCount();
+            if (!model->idAt(model->index(row)).isEmpty()) { list->setCurrentIndex(model->index(row)); break; }
+        }
+    }
+    list->doItemsLayout();
+    const auto anchor = model->indexForId(anchorId);
+    if (oldScroll > 0 && anchor.isValid()) {
+        list->scrollTo(anchor, QAbstractItemView::PositionAtTop);
+        list->verticalScrollBar()->setValue(list->verticalScrollBar()->value() - anchorOffset);
+    } else list->verticalScrollBar()->setValue(oldScroll);
+}
+void MainWindow::focusCurrentPage()
+{
+    if (currentPage == SidebarPage::Applications) launcher->focusPage();
+    else list->setFocus();
 }
 void MainWindow::refreshSettings()
 {
@@ -260,9 +483,27 @@ void MainWindow::previewAppearance(const QString &mode, int width)
         paletteKey = key;
         qApp->setStyleSheet(ThemeManager::dialogStyleSheet(palette)); delegate->setPalette(palette);
         panel->setStyleSheet(ThemeManager::expandedPanelStyleSheet(palette));
-        detail->refreshTheme(); capture->refreshTheme(); list->viewport()->update();
+        detail->refreshTheme(); capture->refreshTheme(); launcher->refreshTheme(); list->viewport()->update();
+        for (auto *w : QApplication::topLevelWidgets()) {
+            if (qobject_cast<QDialog *>(w)) ThemeManager::applyNativeFrame(w, palette);
+        }
+    }
+    if (auto *shell = static_cast<PanelShell *>(centralWidget())) {
+        shell->dark = QColor(palette.background).lightnessF() < 0.5;
+        shell->update();
     }
     const auto dpr = devicePixelRatioF();
+    if (searchLeadingAction) searchLeadingAction->setIcon(tintedIcon("search", palette.secondaryText, dpr, 13));
+    if (searchClearAction) searchClearAction->setIcon(tintedIcon("close", palette.secondaryText, dpr, 12));
+    if (favChip) favChip->setIcon(tintedIcon("favorite", favChip->isChecked() ? palette.accent : palette.secondaryText, dpr, 12));
+    if (onboardingIcon) onboardingIcon->setPixmap(tintedIcon("info", palette.accent, dpr, 15).pixmap(QSize(15, 15), dpr));
+    if (onboardingClose) onboardingClose->setIcon(tintedIcon("close", palette.secondaryText, dpr, 12));
+    logo->setPixmap(tintedIcon("brand", palette.text, dpr, 20).pixmap(QSize(20, 20), dpr));
+    region->setIcon(tintedIcon("region", palette.accentText, dpr, 16));
+    full->setIcon(tintedIcon("monitor", palette.text, dpr, 16));
+    sessionMode->setIcon(tintedIcon("clock", palette.secondaryText, dpr, 14));
+    resume->setIcon(tintedIcon("pause", palette.secondaryText, dpr, 14));
+    empty->setTint(palette.secondaryText);
     github->setIcon(tintedIcon("github", palette.text, dpr, toolbarIconSize));
     themeButton->setIcon(tintedIcon(ThemeManager::isLightModeValue(themeMode) ? "theme_dark" : "theme_light", palette.text, dpr, toolbarIconSize));
     themeButton->setToolTip(ThemeManager::isLightModeValue(themeMode) ? QStringLiteral("切换为深色") : QStringLiteral("切换为浅色"));
@@ -270,7 +511,9 @@ void MainWindow::previewAppearance(const QString &mode, int width)
     settingsButton->setIcon(tintedIcon("settings", palette.text, dpr, toolbarIconSize));
     exitButton->setIcon(tintedIcon("shutdown", palette.text, dpr, toolbarIconSize));
     searchButton->setIcon(tintedIcon("search", palette.text, dpr, toolbarIconSize));
-    dockStrip->color = QColor(clipboard->paused ? palette.accent : palette.secondaryText); dockStrip->border = QColor(palette.border);
+    dockStrip->color = QColor(clipboard->paused ? palette.accent : palette.secondaryText);
+    dockStrip->hoverColor = QColor(palette.accent);
+    dockStrip->border = QColor(palette.border);
     dockStrip->radius = qMin(AppSettings::createSettings().value(AppSettings::kDockStripBorderRadius, 3).toInt(), stripRect().width() / 2); dockStrip->update();
     applyGeometry(docked ? stripRect() : expandedRect(), false);
     dockStrip->setGeometry(stripRect());
@@ -280,30 +523,40 @@ void MainWindow::refreshState()
     const auto settings = AppSettings::createSettings();
     const bool filtering = !search->text().isEmpty() || type->currentIndex() || onlyFavorites->isChecked();
     resultCount->setText(filtering ? QStringLiteral("找到 %1 条记录").arg(model->matches()) : QStringLiteral("历史记录"));
-    const bool noResults = model->matches() == 0;
+    const bool noResults = model->rowCount() == 0;
     list->setVisible(!noResults);
     empty->setVisible(noResults);
-    if (loading) empty->setText(QStringLiteral("正在读取历史…"));
-    else if (!model->writable) empty->setText(QStringLiteral("暂时无法读取历史，原有记录已保留。请重试。"));
-    else empty->setText(filtering ? QStringLiteral("没有找到匹配记录") : QStringLiteral("复制文字、图片或文件后，会显示在这里。"));
-    clearFilter->setVisible(noResults && filtering);
-    QStringList states;
-    if (clipboard->paused) states << QStringLiteral("记录已暂停");
-    if (settings.value("history/mode", "persistent").toString() == "session") states << QStringLiteral("新记录在退出后清除");
-    if (!model->error.isEmpty()) {
-        states << (!model->writable ? QStringLiteral("暂时无法读取历史") : QStringLiteral("保存失败，请重试"));
-        status->setToolTip(model->error);
-    } else { status->setToolTip({}); if (model->savingSlowly()) states << QStringLiteral("正在保存…"); }
-    status->setText(states.join(QStringLiteral("\n"))); status->setVisible(!states.isEmpty());
-    retry->setVisible(!model->error.isEmpty()); retry->setText(model->writable ? QStringLiteral("重试保存") : QStringLiteral("重试读取")); resume->setVisible(clipboard->paused);
-    setToolTip(clipboard->paused ? QStringLiteral("侧影 · 记录已暂停 · 单击打开") : QStringLiteral("侧影 · 单击打开历史"));
+    const bool showPause = noResults && !loading && model->writable && !filtering && clipboard->paused;
+    if (noResults) {
+        if (loading) empty->setContent("clipboard", QStringLiteral("正在读取历史…"));
+        else if (!model->writable) empty->setContent("clipboard", QStringLiteral("暂时无法读取历史"), QStringLiteral("原有记录已保留"));
+        else if (onlyFavorites->isChecked() && !model->favoriteCount())
+            empty->setContent("favorite", QStringLiteral("暂无收藏"), QStringLiteral("点击星标收藏常用内容"), QStringLiteral("查看全部"));
+        else if (filtering)
+            empty->setContent("search", QStringLiteral("没有找到相关记录"), QStringLiteral("试试其他关键词或筛选条件"), QStringLiteral("清除筛选"));
+        else if (showPause)
+            empty->setContent("pause", QStringLiteral("已暂停记录"), QStringLiteral("恢复后将继续记录新复制的内容"), QStringLiteral("恢复记录"));
+        else empty->setContent("clipboard", QStringLiteral("暂无历史记录"), QStringLiteral("复制的文字、图片和文件会显示在这里"));
+    }
+    const bool session = settings.value("history/mode", "persistent").toString() == "session";
+    const bool failed = !model->error.isEmpty();
+    const bool slow = !failed && model->savingSlowly();
+    status->setText(failed ? (model->writable ? QStringLiteral("保存失败") : QStringLiteral("读取失败")) : QStringLiteral("正在保存…"));
+    status->setToolTip(model->error);
+    status->setVisible(failed || slow);
+    retry->setText(model->writable ? QStringLiteral("重试保存") : QStringLiteral("重试读取"));
+    retry->setVisible(failed);
+    sessionMode->setVisible(session);
+    resume->setVisible(clipboard->paused && !showPause);
+    footer->setVisible(session || failed || slow || (clipboard->paused && !showPause));
+    setToolTip(clipboard->paused ? QStringLiteral("侧影 · 记录已暂停 · 单击打开") : QStringLiteral("侧影 · 单击展开"));
     dockStrip->setToolTip(toolTip());
     const int notice = model->nextPendingNoticeMs();
     if (notice >= 0) pendingNoticeTimer.start(qMax(1, notice)); else pendingNoticeTimer.stop();
 }
 void MainWindow::positionOverlays() {
     const int available = qMax(40, panel->width() - 48);
-    feedback->setFixedWidth(qMin(available, feedback->fontMetrics().horizontalAdvance(feedback->text()) + 32)); feedback->adjustSize();
+    feedback->setFixedWidth(qMin(available, feedback->fontMetrics().horizontalAdvance(feedback->text()) + 44)); feedback->adjustSize();
     feedback->move((panel->width() - feedback->width()) / 2, qMax(0, panel->height() - feedback->height() - 28)); feedback->raise();
     undo->adjustSize(); undo->move((panel->width() - undo->width()) / 2, qMax(0, panel->height() - undo->height() - 76)); undo->raise();
 }
@@ -416,16 +669,27 @@ void MainWindow::clearHistory()
 void MainWindow::toggleSearch()
 {
     if (docked) showPanel(true);
+    if (currentPage == SidebarPage::Applications) { launcher->focusSearch(); return; }
     searchButton->setChecked(true); searchArea->show(); search->setFocus(); search->selectAll();
 }
 void MainWindow::resetFilter()
 {
     searchTimer.stop();
     { QSignalBlocker a(search), b(type), c(onlyFavorites); search->clear(); type->setCurrentIndex(0); onlyFavorites->setChecked(false); }
+    if (searchClearAction) searchClearAction->setVisible(false);
+    if (typeChipGroup) {
+        if (auto *btn = typeChipGroup->button(0)) { QSignalBlocker b(typeChipGroup); btn->setChecked(true); }
+    }
+    if (favChip) {
+        { QSignalBlocker b(favChip); favChip->setChecked(false); }
+        const auto palette = ThemeManager::paletteForMode(themeMode);
+        favChip->setIcon(tintedIcon("favorite", palette.secondaryText, devicePixelRatioF(), 12));
+    }
     model->filter({}, 0, false); refreshState();
 }
 bool MainWindow::escapeSearch()
 {
+    if (currentPage == SidebarPage::Applications) return launcher->escapeSearch();
     if (!searchArea->isVisible()) return false;
     if (!search->text().isEmpty() || type->currentIndex() || onlyFavorites->isChecked()) resetFilter();
     else { searchButton->setChecked(false); searchArea->hide(); list->setFocus(); }
@@ -444,7 +708,8 @@ QRect MainWindow::expandedRect() const
     const auto area = workArea();
     const int width = qMin(panelWidth, area.width() - 24), height = qMax(1, area.height() - 24);
     const bool left = AppSettings::createSettings().value("dock/side", "right").toString() == "left";
-    return QRect(left ? area.left() + 12 : area.right() - width - 11, area.top() + 12, width, height);
+    const QRect panelRect(left ? area.left() + 12 : area.right() - width - 11, area.top() + 12, width, height);
+    return panelRect.adjusted(-kPanelShadowMargin, -kPanelShadowMargin, kPanelShadowMargin, kPanelShadowMargin);
 }
 QRect MainWindow::stripRect() const
 {
@@ -472,8 +737,10 @@ void MainWindow::applyGeometry(const QRect &rect, bool animated)
     if (!reuseFrame) {
         // Keep one device-pixel-ratio-aware frame in memory; image cards and
         // text layouts are not repainted for each animation tick.
-        panel->setUpdatesEnabled(true); panel->ensurePolished(); panel->layout()->activate();
-        motionLayer->setPixmap(panel->grab());
+        panel->move(kPanelShadowMargin, kPanelShadowMargin);
+        motionLayer->hide();
+        panel->show(); panel->setUpdatesEnabled(true); panel->ensurePolished(); panel->layout()->activate();
+        motionLayer->setPixmap(centralWidget()->grab());
     }
     panel->show(); panel->setUpdatesEnabled(false);
     motionLayer->show(); motionLayer->raise(); setRevealProgress(progress);
@@ -488,7 +755,9 @@ void MainWindow::prepareMotionGeometry()
     motionBounds = expandedRect();
     motionLeft = AppSettings::createSettings().value("dock/side", "right").toString() == "left";
     if (geometry() != motionBounds) setGeometry(motionBounds);
-    if (panel->size() != motionBounds.size()) panel->setFixedSize(motionBounds.size());
+    const QSize panelSize(qMax(1, motionBounds.width() - kPanelShadowMargin * 2), qMax(1, motionBounds.height() - kPanelShadowMargin * 2));
+    if (panel->size() != panelSize) panel->setFixedSize(panelSize);
+    if (!motionLayer->isVisible()) panel->move(kPanelShadowMargin, kPanelShadowMargin);
     motionLayer->setFixedSize(motionBounds.size());
 }
 void MainWindow::setRevealProgress(qreal value)
@@ -497,7 +766,7 @@ void MainWindow::setRevealProgress(qreal value)
     const int width = motionBounds.width();
     const int visibleWidth = qBound(1, qRound(width * progress), qMax(1, width));
     const int offset = motionLeft ? visibleWidth - width : width - visibleWidth;
-    panel->move(offset, 0); motionLayer->move(offset, 0);
+    panel->move(kPanelShadowMargin + offset, kPanelShadowMargin); motionLayer->move(offset, 0);
     if (visibleWidth == width) clearMask();
     else {
         // The concealed area is also removed from the native hit-test region.
@@ -510,36 +779,47 @@ void MainWindow::finishMotion()
     motionPointerHeld = false;
     motionLayer->hide(); motionLayer->clear();
     if (docked) {
-        hide(); clearMask(); panel->move(0, 0); panel->setUpdatesEnabled(true);
+        hide(); clearMask(); panel->move(kPanelShadowMargin, kPanelShadowMargin); panel->setUpdatesEnabled(true);
         dockStrip->setGeometry(stripRect()); dockStrip->show();
         resetFilter(); searchButton->setChecked(false); searchArea->hide();
     } else {
-        clearMask(); dockStrip->hide(); panel->move(0, 0); panel->setUpdatesEnabled(true); panel->show();
+        clearMask(); dockStrip->hide(); panel->move(kPanelShadowMargin, kPanelShadowMargin); panel->setUpdatesEnabled(true); panel->show();
     }
+    if (centralWidget()) centralWidget()->update();
 }
 void MainWindow::showPanel(bool keyboard)
 {
     if (capturing) return;
+    ++interactionEpoch;
     hideTimer.stop(); hoverTimer.stop(); keyboardSession = keyboard;
-    if (docked && progress == 0) model->reorderIfNeeded();
+    if (docked && progress == 0 && currentPage == SidebarPage::Clipboard) model->reorderIfNeeded();
     docked = false;
+    if (currentPage == SidebarPage::Clipboard) restoreHistoryViewport();
     applyGeometry(expandedRect(), true);
-    show(); raise(); if (keyboard) { activateWindow(); list->setFocus(); }
+    show(); raise(); if (keyboard) { activateWindow(); focusCurrentPage(); }
 }
 void MainWindow::activateFromSecondInstance() { showPanel(true); }
 void MainWindow::dockPanel(bool animated)
 {
     if (docked || capturing) return;
+    ++interactionEpoch;
+    if (currentPage == SidebarPage::Clipboard) captureHistoryViewport();
     hideTimer.stop(); hoverTimer.stop(); keyboardSession = false;
     docked = true;
     applyGeometry(stripRect(), animated);
 }
+bool MainWindow::hasTransientWindow() const
+{
+    if (QApplication::activePopupWidget() || QApplication::activeModalWidget() || detail->isVisible()) return true;
+    for (auto *window : QApplication::topLevelWidgets())
+        if (qobject_cast<SettingsDialog *>(window) && window->isVisible()) return true;
+    return false;
+}
 bool MainWindow::holdOpen() const
 {
-    if (pinned || capturing || capture->busy() || dragging || motionPointerHeld || operationHolds || QApplication::activePopupWidget() || QApplication::activeModalWidget() || detail->isVisible()) return true;
-    for (auto *window : QApplication::topLevelWidgets()) if (qobject_cast<SettingsDialog *>(window) && window->isVisible()) return true;
-    if (isActiveWindow() && (keyboardSession || search->hasFocus())) return true;
-    return false;
+    if (pinned || capturing || capture->busy() || dragging || motionPointerHeld || operationHolds || hasTransientWindow()) return true;
+    if (currentPage == SidebarPage::Applications && launcher->holdsOpen()) return true;
+    return isActiveWindow() && (keyboardSession || (currentPage == SidebarPage::Clipboard && search->hasFocus()));
 }
 void MainWindow::considerHide()
 {
@@ -579,8 +859,25 @@ void MainWindow::mouseReleaseEvent(QMouseEvent *event) {
 }
 bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
-    const auto *eventWidget = qobject_cast<QWidget *>(watched);
+    auto *eventWidget = qobject_cast<QWidget *>(watched);
     const bool inPanelWindow = eventWidget && eventWidget->window() == this;
+    if (inPanelWindow && (event->type() == QEvent::FocusIn || event->type() == QEvent::MouseButtonPress)
+        && (qobject_cast<QToolButton *>(eventWidget) || qobject_cast<QPushButton *>(eventWidget))) {
+        const auto reason = event->type() == QEvent::FocusIn
+            ? static_cast<QFocusEvent *>(event)->reason() : Qt::MouseFocusReason;
+        const bool keyboard = reason == Qt::TabFocusReason || reason == Qt::BacktabFocusReason || reason == Qt::ShortcutFocusReason;
+        if (eventWidget->property("keyboardFocus").toBool() != keyboard) {
+            eventWidget->setProperty("keyboardFocus", keyboard);
+            eventWidget->style()->unpolish(eventWidget);
+            eventWidget->style()->polish(eventWidget);
+            eventWidget->update();
+        }
+    }
+    const bool inSiloWindow = eventWidget && (inPanelWindow || isAncestorOf(eventWidget)
+        || qobject_cast<SettingsDialog *>(eventWidget->window()) || QApplication::activePopupWidget());
+    if ((inSiloWindow && (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::KeyPress
+            || event->type() == QEvent::Wheel || event->type() == QEvent::DragEnter || event->type() == QEvent::InputMethod))
+        || event->type() == QEvent::Shortcut) ++interactionEpoch;
     if (inPanelWindow && animation->state() == QAbstractAnimation::Running) {
         if (event->type() == QEvent::MouseButtonPress) {
             // Keep the control under the pointer still until release. Normal Qt
@@ -609,10 +906,12 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         else if (event->type() == QEvent::MouseMove) { mouseMoveEvent(static_cast<QMouseEvent *>(event)); return true; }
         else if (event->type() == QEvent::MouseButtonRelease) { mouseReleaseEvent(static_cast<QMouseEvent *>(event)); return true; }
     }
-    if (watched == list->viewport() && event->type() == QEvent::MouseMove) keyboardSession = false;
+    if (inPanelWindow && event->type() == QEvent::MouseMove) keyboardSession = false;
     if (event->type() == QEvent::KeyPress) {
         const auto *key = static_cast<QKeyEvent *>(event);
-        if (key->key() == Qt::Key_Escape && (watched == search || watched == list)) {
+        if (key->key() == Qt::Key_Escape && (watched == search || watched == list
+            || (inPanelWindow && currentPage == SidebarPage::Applications
+                && (eventWidget == launcher || launcher->isAncestorOf(eventWidget))))) {
             if (!escapeSearch()) dockPanel(); return true;
         }
         if (watched == list) {
@@ -642,37 +941,40 @@ void MainWindow::requestExit()
 {
     if (exiting) return;
     exiting = true; clipboard->paused = true;
-    bool saved = drainSaves(2000);
+    bool historySaved = true, applicationsSaved = true;
+    auto flushAll = [this, &historySaved, &applicationsSaved] {
+        historySaved = drainSaves(2000); applicationsSaved = launcher->flush(1500);
+        return historySaved && applicationsSaved;
+    };
+    bool saved = flushAll();
     const bool settingsDraft = tray->hasSettingsDraft();
     QWidget *owner = QApplication::activeWindow();
     if (!owner || owner == dockStrip) owner = this;
-    if (!saved || settingsDraft) {
-        QStringList risks;
-        if (!saved) risks << (model->unsavedCount() ? QStringLiteral("还有 %1 条记录未保存，退出后可能丢失。").arg(model->unsavedCount()) : QStringLiteral("最近的改动尚未保存，退出后可能丢失。"));
-        if (settingsDraft) risks << QStringLiteral("设置中的更改尚未应用。");
-        QMessageBox box(QMessageBox::Warning, QStringLiteral("退出侧影"), QStringLiteral("退出侧影？"), QMessageBox::NoButton, owner);
-        box.setInformativeText(risks.join('\n'));
-        QPushButton *applyButton = nullptr;
-        if (settingsDraft) applyButton = box.addButton(saved ? QStringLiteral("应用设置并退出") : QStringLiteral("应用设置并重试保存"), QMessageBox::AcceptRole);
-        auto *retryButton = !saved && !settingsDraft ? box.addButton(QStringLiteral("重试保存"), QMessageBox::AcceptRole) : nullptr;
-        auto *quitButton = box.addButton(settingsDraft ? QStringLiteral("放弃更改并退出") : QStringLiteral("仍然退出"), QMessageBox::DestructiveRole);
-        auto *cancelButton = box.addButton(QStringLiteral("取消"), QMessageBox::RejectRole); box.setDefaultButton(cancelButton); box.setEscapeButton(cancelButton);
-        box.exec();
-        if (applyButton && box.clickedButton() == applyButton) {
-            if (!tray->applySettingsDraft()) { exiting = false; refreshSettings(); tray->focusSettings(); return; }
-            saved = drainSaves(2000);
-            if (!saved) { exiting = false; refreshSettings(); showFeedback(QStringLiteral("仍然无法保存，暂未退出。请稍后重试。")); return; }
-        } else if (retryButton && box.clickedButton() == retryButton) {
-            saved = drainSaves(2000);
-            if (!saved) { exiting = false; refreshSettings(); showFeedback(QStringLiteral("仍然无法保存，暂未退出。请稍后重试。")); return; }
-        } else if (box.clickedButton() != quitButton) { exiting = false; refreshSettings(); if (settingsDraft) tray->focusSettings(); return; }
-    } else {
-        QMessageBox box(QMessageBox::Question, QStringLiteral("退出侧影"), QStringLiteral("退出侧影？"), QMessageBox::NoButton, owner);
-        auto *cancel = box.addButton(QStringLiteral("取消"), QMessageBox::RejectRole);
-        auto *quit = box.addButton(QStringLiteral("退出"), QMessageBox::AcceptRole);
-        box.setDefaultButton(cancel); box.setEscapeButton(cancel);
-        box.exec();
-        if (box.clickedButton() != quit) { exiting = false; refreshSettings(); return; }
+    QStringList risks;
+    if (!historySaved) risks << (model->unsavedCount()
+        ? QStringLiteral("还有 %1 条记录未保存，直接退出可能会丢失。").arg(model->unsavedCount())
+        : QStringLiteral("最近的历史记录更改尚未保存。"));
+    if (!applicationsSaved) risks << QStringLiteral("应用列表的更改尚未保存。");
+    if (settingsDraft) risks << QStringLiteral("直接退出会放弃尚未应用的设置。");
+    int sessionCount = 0;
+    for (const auto &entry : model->snapshot()) {
+        if (!entry.persistent) ++sessionCount;
+    }
+    ExitDialog dialog(owner, risks, sessionCount, settingsDraft, saved);
+    const int choice = dialog.exec();
+    if (choice == ExitDialog::SaveAndQuit) {
+        if (settingsDraft && !tray->applySettingsDraft()) {
+            exiting = false; refreshSettings(); tray->focusSettings(); return;
+        }
+        if (!flushAll()) {
+            exiting = false; refreshSettings();
+            showFeedback(QStringLiteral("仍然无法保存，暂未退出。请稍后重试。"));
+            return;
+        }
+    } else if (choice != ExitDialog::Quit) {
+        exiting = false; refreshSettings();
+        if (settingsDraft) tray->focusSettings();
+        return;
     }
     hideTimer.stop(); hoverTimer.stop(); animation->stop(); dockStrip->hide();
     QCoreApplication::exit(0);

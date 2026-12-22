@@ -13,6 +13,7 @@
 #include <QPushButton>
 #include <QSet>
 #include <QTimer>
+#include <utility>
 #ifdef Q_OS_WIN
 #include <windows.h>
 #endif
@@ -22,7 +23,9 @@ TrayIcon::TrayIcon(QObject *parent) : QObject(parent)
     trayIcon = new QSystemTrayIcon(QIcon(QStringLiteral(":/icons/silo_logo.ico")), this);
     trayMenu = new QMenu;
     panelAction = trayMenu->addAction(QStringLiteral("打开历史记录"));
-    connect(panelAction, &QAction::triggered, this, &TrayIcon::trayLeftClicked);
+    connect(panelAction, &QAction::triggered, this, &TrayIcon::historyRequested);
+    applicationsAction = trayMenu->addAction(QStringLiteral("打开应用"));
+    connect(applicationsAction, &QAction::triggered, this, &TrayIcon::applicationsRequested);
     auto *capture = trayMenu->addMenu(QStringLiteral("截图"));
     regionAction = capture->addAction(QStringLiteral("区域截图"));
     auto *fullAction = capture->addAction(QStringLiteral("全屏截图"));
@@ -47,47 +50,88 @@ TrayIcon::TrayIcon(QObject *parent) : QObject(parent)
     connect(trayIcon, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
         if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) emit trayLeftClicked();
     });
-    connect(trayIcon, &QSystemTrayIcon::messageClicked, this, &TrayIcon::trayLeftClicked);
+    connect(trayIcon, &QSystemTrayIcon::messageClicked, this, &TrayIcon::historyRequested);
     connect(trayMenu, &QMenu::aboutToShow, this, &TrayIcon::refresh);
     const auto config = AppSettings::createSettings();
     captureSequence = QKeySequence(config.value(AppSettings::kCaptureHotkey, AppSettings::kDefaultCaptureHotkey).toString()).toString(QKeySequence::PortableText);
     panelSequence = QKeySequence(config.value("shortcuts/panel", "Ctrl+Shift+V").toString()).toString(QKeySequence::PortableText);
+    applicationsSequence = QKeySequence(config.value(AppSettings::kApplicationsHotkey).toString()).toString(QKeySequence::PortableText);
     captureId = ++nextId;
     if (!registerKey(QKeySequence(captureSequence), captureId)) captureId = 0;
     panelId = ++nextId;
     if (captureSequence == panelSequence || !registerKey(QKeySequence(panelSequence), panelId)) panelId = 0;
-    if (!captureId || !panelId) registrationError = QStringLiteral("部分快捷键无法使用，可能已被其他程序占用。截图：%1；历史：%2。仍可点击按钮操作。")
-        .arg(captureId ? captureSequence : QStringLiteral("未启用"), panelId ? panelSequence : QStringLiteral("未启用"));
+    if (!applicationsSequence.isEmpty()) {
+        applicationsId = ++nextId;
+        if (applicationsSequence == captureSequence || applicationsSequence == panelSequence
+            || !registerKey(QKeySequence(applicationsSequence), applicationsId)) applicationsId = 0;
+    }
+    if (!captureId || !panelId || (!applicationsSequence.isEmpty() && !applicationsId))
+        registrationError = QStringLiteral("部分快捷键无法使用，可能已被其他程序占用。截图：%1；历史：%2；应用：%3。仍可通过按钮或托盘操作。")
+            .arg(captureId ? captureSequence : QStringLiteral("未启用"), panelId ? panelSequence : QStringLiteral("未启用"),
+                 applicationsId ? applicationsSequence : applicationsSequence.isEmpty() ? QStringLiteral("未设置") : QStringLiteral("未启用"));
     qApp->installNativeEventFilter(this); refresh(); trayIcon->show();
 }
 TrayIcon::~TrayIcon() {
-    qApp->removeNativeEventFilter(this); unregisterKey(captureId); unregisterKey(panelId);
+    qApp->removeNativeEventFilter(this); finishHotkeyUpdate(false); unregisterKey(captureId); unregisterKey(panelId); unregisterKey(applicationsId);
     if (settingsDialog) delete settingsDialog;
     delete trayMenu;
 }
 QString TrayIcon::applyHotkeys(const QString &capture, const QString &panel)
 {
-    const QKeySequence captureKey(capture, QKeySequence::PortableText), panelKey(panel, QKeySequence::PortableText);
-    if (captureKey.count() != 1 || panelKey.count() != 1 || captureKey == panelKey) return QStringLiteral("请为截图和历史分别设置一组不同的快捷键。原快捷键仍然有效。");
-    const QString targetCapture = captureKey.toString(QKeySequence::PortableText), targetPanel = panelKey.toString(QKeySequence::PortableText);
+    const auto failure = prepareHotkeys(capture, panel, applicationsSequence);
+    if (failure.isEmpty()) finishHotkeyUpdate(true);
+    return failure;
+}
+QString TrayIcon::prepareHotkeys(const QString &capture, const QString &panel, const QString &applications)
+{
+    finishHotkeyUpdate(false);
+    const QKeySequence captureKey(capture, QKeySequence::PortableText), panelKey(panel, QKeySequence::PortableText),
+        applicationsKey(applications, QKeySequence::PortableText);
+    if (captureKey.count() != 1 || panelKey.count() != 1 || (!applications.isEmpty() && applicationsKey.count() != 1))
+        return QStringLiteral("请设置有效的截图和历史快捷键；应用快捷键可以留空。原快捷键仍然有效。");
+    if (captureKey == panelKey || (!applicationsKey.isEmpty() && (applicationsKey == captureKey || applicationsKey == panelKey)))
+        return QStringLiteral("截图、历史和应用的快捷键不能相同。原快捷键仍然有效。");
+    HotkeyUpdate update;
+    update.capture = captureKey.toString(QKeySequence::PortableText);
+    update.panel = panelKey.toString(QKeySequence::PortableText);
+    update.applications = applicationsKey.toString(QKeySequence::PortableText);
     QHash<QString, int> existing;
     if (captureId) existing[captureSequence] = captureId;
     if (panelId) existing[panelSequence] = panelId;
-    QSet<int> staged;
+    if (applicationsId) existing[applicationsSequence] = applicationsId;
     auto acquire = [&](const QString &text) {
+        if (text.isEmpty()) return 0;
         if (existing.contains(text)) return existing.value(text);
         const int id = ++nextId;
         if (!registerKey(QKeySequence(text, QKeySequence::PortableText), id)) return 0;
-        staged.insert(id); return id;
+        update.acquired.insert(id); return id;
     };
-    const int newCapture = acquire(targetCapture);
-    const int newPanel = newCapture ? acquire(targetPanel) : 0;
-    if (!newCapture || !newPanel) {
-        for (int id : staged) unregisterKey(id);
-        return QStringLiteral("这个快捷键无法使用，请换一组。当前截图：%1；历史：%2。").arg(captureId ? captureSequence : QStringLiteral("未启用"), panelId ? panelSequence : QStringLiteral("未启用"));
+    update.captureId = acquire(update.capture);
+    update.panelId = update.captureId ? acquire(update.panel) : 0;
+    if (update.captureId && update.panelId) update.applicationsId = acquire(update.applications);
+    if (!update.captureId || !update.panelId || (!update.applications.isEmpty() && !update.applicationsId)) {
+        for (int id : update.acquired) unregisterKey(id);
+        return QStringLiteral("快捷键无法使用，可能已被其他程序占用，请换一组。原快捷键仍然有效。");
     }
-    for (int id : {captureId, panelId}) if (id && id != newCapture && id != newPanel) unregisterKey(id);
-    captureId = newCapture; panelId = newPanel; captureSequence = targetCapture; panelSequence = targetPanel; registrationError.clear(); refresh(); return {};
+    // Keep every old registration until the settings write has succeeded. This
+    // also allows swapping shortcuts between roles without unregistering them.
+    preparedHotkeys = std::move(update);
+    return {};
+}
+void TrayIcon::finishHotkeyUpdate(bool commit)
+{
+    if (!preparedHotkeys) return;
+    const auto update = std::move(*preparedHotkeys);
+    preparedHotkeys.reset();
+    if (!commit) {
+        for (int id : update.acquired) unregisterKey(id);
+        return;
+    }
+    for (int id : {captureId, panelId, applicationsId})
+        if (id && id != update.captureId && id != update.panelId && id != update.applicationsId) unregisterKey(id);
+    captureId = update.captureId; panelId = update.panelId; applicationsId = update.applicationsId;
+    captureSequence = update.capture; panelSequence = update.panel; applicationsSequence = update.applications;
+    registrationError.clear(); refresh();
 }
 bool TrayIcon::registerKey(const QKeySequence &sequence, int id)
 {
@@ -130,8 +174,9 @@ bool TrayIcon::nativeEventFilter(const QByteArray &, void *message, qintptr *res
 #ifdef Q_OS_WIN
     auto *msg = static_cast<MSG *>(message);
     if (msg && msg->message == WM_HOTKEY) {
-        if (int(msg->wParam) == captureId && captureTool) captureTool->captureRegion();
-        else if (int(msg->wParam) == panelId) emit trayLeftClicked();
+        if (captureId && int(msg->wParam) == captureId && captureTool) captureTool->captureRegion();
+        else if (panelId && int(msg->wParam) == panelId) emit historyRequested();
+        else if (applicationsId && int(msg->wParam) == applicationsId) emit applicationsRequested();
         else return false;
         if (result) *result = 0; return true;
     }
@@ -147,6 +192,9 @@ void TrayIcon::refresh() {
     pauseAction->setChecked(paused);
     trayIcon->setToolTip(QStringLiteral("侧影 · %1%2").arg(paused ? QStringLiteral("记录已暂停") : QStringLiteral("运行中"), settings.value("history/mode", "persistent").toString() == "session" ? QStringLiteral(" · 新记录退出后清除") : QString()));
     panelAction->setText(QStringLiteral("打开历史记录") + (panelId ? '\t' + panelSequence : QString()));
+    applicationsAction->setText(QStringLiteral("打开应用") + (applicationsId ? '\t' + applicationsSequence : QString()));
+    applicationsAction->setToolTip(applicationsId ? QStringLiteral("打开应用 %1").arg(applicationsSequence)
+        : applicationsSequence.isEmpty() ? QStringLiteral("可在设置中添加快捷键") : QStringLiteral("快捷键未启用，可在设置中更换"));
     regionAction->setText(QStringLiteral("区域截图") + (captureId ? '\t' + captureSequence : QString()));
     for (auto *action : themeActions) action->setChecked(action->data().toString() == ThemeManager::themeModeFromSettings());
     if (auto *quit = trayMenu->findChild<QAction *>("exitApplication")) quit->setIcon(tintedIcon("shutdown", ThemeManager::paletteFromSettings().text, trayMenu->devicePixelRatioF()));
@@ -158,6 +206,8 @@ void TrayIcon::openSettingsDialog(int page) {
         settingsDialog = dialog;
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->applyHotkeys = [this](const QString &capture, const QString &panel) { return applyHotkeys(capture, panel); };
+        dialog->applyAllHotkeys = [this](const QString &capture, const QString &panel, const QString &applications) { return prepareHotkeys(capture, panel, applications); };
+        dialog->finishHotkeyUpdate = [this](bool commit) { finishHotkeyUpdate(commit); };
         dialog->hotkeyStatus = [this] { return hotkeyStatus(); };
         connect(dialog, &SettingsDialog::settingsUpdated, this, [this] { refresh(); emit settingsUpdated(); });
         connect(dialog, &SettingsDialog::clearHistoryRequested, this, &TrayIcon::clearHistoryRequested);
@@ -170,7 +220,10 @@ void TrayIcon::openSettingsDialog(int page) {
     settingsDialog->refreshImmediateState(); settingsDialog->show(); settingsDialog->raise(); settingsDialog->activateWindow();
 }
 QString TrayIcon::hotkeyStatus() const {
-    return registrationError.isEmpty() ? (captureId && panelId ? QStringLiteral("截图：%1 · 打开历史：%2").arg(captureSequence, panelSequence) : QStringLiteral("快捷键未启用，仍可通过按钮和托盘操作。")) : registrationError;
+    if (!registrationError.isEmpty()) return registrationError;
+    return QStringLiteral("截图：%1 · 历史：%2 · 应用：%3")
+        .arg(captureId ? captureSequence : QStringLiteral("未启用"), panelId ? panelSequence : QStringLiteral("未启用"),
+             applicationsId ? applicationsSequence : QStringLiteral("未设置"));
 }
 void TrayIcon::notifyStorageFailure() {
     trayIcon->showMessage(QStringLiteral("侧影"), QStringLiteral("最近的变更未能保存。打开面板可查看并重试。"), QSystemTrayIcon::Warning, 3000);

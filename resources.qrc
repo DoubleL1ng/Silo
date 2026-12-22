@@ -1,5 +1,13 @@
 <RCC>
     <qresource prefix="/icons">
+        <file alias="region.svg">icons/region.svg</file>
+        <file alias="monitor.svg">icons/monitor.svg</file>
+        <file alias="clipboard.svg">icons/clipboard.svg</file>
+        <file alias="apps.svg">icons/apps.svg</file>
+        <file alias="favorite.svg">icons/favorite.svg</file>
+        <file alias="pause.svg">icons/pause.svg</file>
+        <file alias="clock.svg">icons/clock.svg</file>
+        <file alias="brand.svg">icons/brand.svg</file>
         <file alias="silo_logo.ico">icons/Silo_logo.ico</file>
         <file alias="silo_logo.png">icons/Silo_logo.png</file>
         <file alias="github.svg">icons/github.svg</file>
@@ -10,6 +18,11 @@
         <file alias="search.svg">icons/search.svg</file>
         <file alias="shutdown.svg">icons/shutdown.svg</file>
         <file alias="check_white.svg">icons/check_white.svg</file>
+        <file alias="text.svg">icons/text.svg</file>
+        <file alias="image.svg">icons/image.svg</file>
+        <file alias="file.svg">icons/file.svg</file>
+        <file alias="info.svg">icons/info.svg</file>
+        <file alias="close.svg">icons/close.svg</file>
         <file alias="chevron_down.svg">icons/chevron_down.svg</file>
     </qresource>
 </RCC>
